@@ -7,9 +7,11 @@ was already running, not what was just staged.
 """
 
 import logging
+import threading
 from unittest import mock
 
 import pytest
+from labgrid.strategy import StrategyError
 
 from adi_lg_plugins.strategies.bootselmap import BootSelMap, Status
 
@@ -33,6 +35,7 @@ def _strategy(tmp_path, *, kernel=True, devicetree=True, initial_status=Status.u
     s.pre_load_commands = None
     s.target_dut_folder = "/boot/ci"
     s.selmap_boot_script_name = "selmap_dtbo.sh"
+    s.selmap_timeout = 120
     s.boot_log = ""
     s._copied_pre_boot_files = False
     s._copied_post_boot_files = False
@@ -73,6 +76,16 @@ def test_update_zynq_boot_files_reboots_when_kernel_and_dt_staged(tmp_path):
     assert s._rebooted_after_boot_file_update is True
 
 
+def test_power_activation_deadline_leaves_stage_incomplete(tmp_path, monkeypatch):
+    s = _strategy(tmp_path)
+    monkeypatch.setenv("LG_SM_STAGE_TIMEOUT", "0.05")
+    s.target.activate.side_effect = lambda driver: threading.Event().wait()
+    with pytest.raises(StrategyError, match="activate power"):
+        s.transition(Status.powered_off)
+    s.power.off.assert_not_called()
+    assert s.status == Status.unknown
+
+
 def test_update_zynq_boot_files_no_reboot_without_staged_files(tmp_path):
     # Start already booted so the only power activity possible is the
     # reboot-to-apply-new-files path under test.
@@ -108,5 +121,7 @@ def test_trigger_selmap_boot_runs_configured_script(tmp_path, script):
 
     s.transition(Status.trigger_selmap_boot)
 
-    s.ssh.run.assert_called_with(f"cd /boot/ci && ./{script} -d vu11p.dtbo -b vu11p.bin")
+    s.ssh.run.assert_called_with(
+        f"cd /boot/ci && ./{script} -d vu11p.dtbo -b vu11p.bin", timeout=s.selmap_timeout
+    )
     assert s.status == Status.trigger_selmap_boot
