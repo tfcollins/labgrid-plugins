@@ -462,6 +462,33 @@ class BoardHealthStore:
             row = await cur.fetchone()
             return _row_to_run(row) if row else None
 
+    async def get_run_log(self, run_id: int, offset: int = 0) -> tuple[str, int, str] | None:
+        """Return ``(log[offset:], total_length, status)`` for a run, or None if missing.
+
+        Offsets are in characters of the stored log text. The log is append-only
+        while a run is active, so a client can poll with the returned length as
+        the next offset. Status and log are read in one statement, so a terminal
+        status guarantees the returned log is complete.
+        """
+        async with aiosqlite.connect(self.db_path) as conn:
+            cur = await conn.execute(
+                """
+                SELECT substr(COALESCE(log_output, ''), ? + 1),
+                       length(COALESCE(log_output, '')), status
+                FROM board_health_runs
+                WHERE id = ?
+                """,
+                (max(offset, 0), run_id),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return None
+            return row[0] or "", int(row[1]), row[2]
+
+    async def get_latest_run(self, place_name: str) -> HealthCheckRun | None:
+        runs = await self.list_runs(place_name=place_name, limit=1)
+        return runs[0] if runs else None
+
     async def list_runs(
         self,
         *,

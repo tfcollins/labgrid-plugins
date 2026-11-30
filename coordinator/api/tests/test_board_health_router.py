@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
@@ -211,3 +212,151 @@ def test_schedules_crud(health_client):
     assert del_resp.status_code == 204
 
     assert health_client.get(f"/api/board-health/schedules/{schedule_id}").status_code == 404
+
+
+# --- Log endpoints ---
+
+
+def _mk_run(store, place="mini2", log=None, status=None):
+    loop = asyncio.new_event_loop()
+    run = loop.run_until_complete(store.create_run(place_name=place, trigger="manual"))
+    loop.run_until_complete(store.start_run(run.id))
+    if log:
+        loop.run_until_complete(store.append_run_log(run.id, log))
+    if status:
+        loop.run_until_complete(store.finish_run(run.id, status=status, duration=1.0))
+    loop.close()
+    return run.id
+
+
+def test_run_log_full_text(health_client):
+    rid = _mk_run(health_client.health_store, log="line1\nline2\n", status="passed")
+    r = health_client.get(f"/api/board-health/runs/{rid}/log")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    assert r.text == "line1\nline2\n"
+    assert r.headers["x-log-offset"] == str(len("line1\nline2\n"))
+    assert r.headers["x-run-status"] == "passed"
+
+
+def test_run_log_offset_polling(health_client):
+    store = health_client.health_store
+    rid = _mk_run(store, log="héllo\n")  # non-ASCII: offsets are characters
+
+    r1 = health_client.get(f"/api/board-health/runs/{rid}/log")
+    assert r1.text == "héllo\n"
+    assert r1.headers["x-run-status"] == "running"
+    off = int(r1.headers["x-log-offset"])
+    assert off == 6
+
+    r2 = health_client.get(f"/api/board-health/runs/{rid}/log", params={"offset": off})
+    assert r2.text == ""
+    assert r2.headers["x-log-offset"] == str(off)
+
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(store.append_run_log(rid, "world\n"))
+    loop.run_until_complete(store.finish_run(rid, status="failed", duration=2.0))
+    loop.close()
+
+    r3 = health_client.get(f"/api/board-health/runs/{rid}/log", params={"offset": off})
+    assert r3.text == "world\n"
+    assert r3.headers["x-log-offset"] == str(off + 6)
+    assert r3.headers["x-run-status"] == "failed"
+
+
+def test_run_log_offset_past_end_and_missing_run(health_client):
+    rid = _mk_run(health_client.health_store, log="abc", status="passed")
+    r = health_client.get(f"/api/board-health/runs/{rid}/log", params={"offset": 99})
+    assert r.status_code == 200
+    assert r.text == ""
+    assert r.headers["x-log-offset"] == "3"
+    assert health_client.get("/api/board-health/runs/9999/log").status_code == 404
+    assert (
+        health_client.get(f"/api/board-health/runs/{rid}/log", params={"offset": -1}).status_code
+        == 422
+    )
+
+
+def test_run_log_follow_finished_run(health_client):
+    rid = _mk_run(health_client.health_store, log="done\n", status="passed")
+    r = health_client.get(f"/api/board-health/runs/{rid}/log", params={"follow": "true"})
+    assert r.status_code == 200
+    assert r.text == "done\n"
+    assert r.headers["x-run-status"] == "passed"
+
+
+def test_run_log_follow_streams_until_finished(health_client, monkeypatch):
+    from app.routers import board_health as bh_router
+
+    store = health_client.health_store
+    rid = _mk_run(store, log="start\n")
+    steps = iter(["more\n", None])
+
+    async def fake_sleep(_s):
+        nxt = next(steps)
+        if nxt is None:
+            await store.finish_run(rid, status="passed", duration=3.0)
+        else:
+            await store.append_run_log(rid, nxt)
+
+    monkeypatch.setattr(bh_router, "_follow_sleep", fake_sleep)
+    r = health_client.get(
+        f"/api/board-health/runs/{rid}/log", params={"follow": "true", "offset": 2}
+    )
+    assert r.status_code == 200
+    assert r.text == "art\nmore\n"
+    assert r.headers["x-run-status"] == "running"
+
+
+def test_runs_filter_by_place_and_status(health_client):
+    store = health_client.health_store
+    _mk_run(store, place="mini2", status="passed")
+    _mk_run(store, place="tron", status="failed")
+    _mk_run(store, place="tron", status="passed")
+
+    tron = health_client.get("/api/board-health/runs", params={"place": "tron"}).json()
+    assert len(tron) == 2
+    assert {r["place_name"] for r in tron} == {"tron"}
+    assert all("log_output" not in r for r in tron)
+
+    tron_failed = health_client.get(
+        "/api/board-health/runs", params={"place": "tron", "status": "failed"}
+    ).json()
+    assert [r["status"] for r in tron_failed] == ["failed"]
+
+
+def test_latest_run_for_place(health_client):
+    store = health_client.health_store
+    _mk_run(store, place="tron", log="first\n", status="failed")
+    time.sleep(0.05)
+    newest = _mk_run(store, place="tron", log="second\n", status="passed")
+
+    r = health_client.get("/api/board-health/places/tron/latest")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["id"] == newest
+    assert body["status"] == "passed"
+    assert body["log_output"] == "second\n"
+
+    r = health_client.get("/api/board-health/places/tron/latest", params={"include_log": "false"})
+    assert "log_output" not in r.json()
+
+    assert health_client.get("/api/board-health/places/mini2/latest").status_code == 404
+
+
+def test_log_endpoints_accept_bearer_token(health_client):
+    loop = asyncio.new_event_loop()
+    auth_store = health_client.app.state.auth_store
+    user = loop.run_until_complete(auth_store.get_user_by_username("testuser"))
+    _meta, token = loop.run_until_complete(auth_store.create_api_token(user.id, name="agent"))
+    loop.close()
+    rid = _mk_run(health_client.health_store, place="tron", log="via token\n", status="passed")
+
+    health_client.cookies.clear()
+    assert health_client.get(f"/api/board-health/runs/{rid}/log").status_code == 401
+    hdr = {"Authorization": f"Bearer {token}"}
+    r = health_client.get(f"/api/board-health/runs/{rid}/log", headers=hdr)
+    assert r.status_code == 200
+    assert r.text == "via token\n"
+    r = health_client.get("/api/board-health/places/tron/latest", headers=hdr)
+    assert r.json()["id"] == rid

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+from collections.abc import AsyncIterator
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..auth.dependencies import current_user
 from ..auth.store import User
 from ..board_health.runner import HealthCheckRunner
 from ..board_health.scheduler import HealthCheckScheduler
-from ..board_health.store import BoardHealthStore
+from ..board_health.store import BoardHealthStore, HealthCheckRun
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +67,38 @@ def _runner(request: Request) -> HealthCheckRunner:
 
 def _scheduler(request: Request) -> HealthCheckScheduler:
     return request.app.state.board_health_scheduler
+
+
+def _run_to_dict(run: HealthCheckRun, *, include_log: bool) -> dict:
+    d = {
+        "id": run.id,
+        "place_name": run.place_name,
+        "status": run.status,
+        "started_at": run.started_at,
+        "finished_at": run.finished_at,
+        "duration": run.duration,
+        "boot_strategy": run.boot_strategy,
+        "image": run.image,
+        "ip_address": run.ip_address,
+        "iiod_reachable": run.iiod_reachable,
+        "error_message": run.error_message,
+        "trigger": run.trigger,
+        "triggered_by": run.triggered_by,
+        "schedule_id": run.schedule_id,
+        "drivers": run.drivers,
+    }
+    if include_log:
+        d["log_output"] = run.log_output
+    return d
+
+
+# Run statuses after which the log no longer grows.
+_ACTIVE_STATUSES = frozenset({"pending", "running"})
+# ``?follow=true`` polling cadence and hard cap (a run stuck in 'running' after an
+# API restart would otherwise hold the stream open forever).
+_FOLLOW_POLL_SECONDS = 1.0
+_FOLLOW_MAX_SECONDS = 3 * 3600.0
+_follow_sleep = asyncio.sleep
 
 
 # --- Endpoints ---
@@ -164,26 +200,7 @@ async def list_runs(
     """List historical health check runs with pagination and filtering."""
     store = _store(request)
     runs = await store.list_runs(place_name=place, status=status, limit=limit, offset=offset)
-    return [
-        {
-            "id": r.id,
-            "place_name": r.place_name,
-            "status": r.status,
-            "started_at": r.started_at,
-            "finished_at": r.finished_at,
-            "duration": r.duration,
-            "boot_strategy": r.boot_strategy,
-            "image": r.image,
-            "ip_address": r.ip_address,
-            "iiod_reachable": r.iiod_reachable,
-            "error_message": r.error_message,
-            "trigger": r.trigger,
-            "triggered_by": r.triggered_by,
-            "schedule_id": r.schedule_id,
-            "drivers": r.drivers,
-        }
-        for r in runs
-    ]
+    return [_run_to_dict(r, include_log=False) for r in runs]
 
 
 @router.get("/runs/{run_id}")
@@ -193,25 +210,82 @@ async def get_run(run_id: int, request: Request, _user: User = Depends(current_u
     run = await store.get_run(run_id)
     if run is None:
         raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+    return _run_to_dict(run, include_log=True)
 
-    return {
-        "id": run.id,
-        "place_name": run.place_name,
-        "status": run.status,
-        "started_at": run.started_at,
-        "finished_at": run.finished_at,
-        "duration": run.duration,
-        "boot_strategy": run.boot_strategy,
-        "image": run.image,
-        "ip_address": run.ip_address,
-        "iiod_reachable": run.iiod_reachable,
-        "error_message": run.error_message,
-        "log_output": run.log_output,
-        "trigger": run.trigger,
-        "triggered_by": run.triggered_by,
-        "schedule_id": run.schedule_id,
-        "drivers": run.drivers,
-    }
+
+@router.get(
+    "/runs/{run_id}/log",
+    response_class=PlainTextResponse,
+    responses={
+        200: {
+            "content": {"text/plain": {}},
+            "description": "Log text from `offset` onward. Headers: `X-Log-Offset` (offset "
+            "to pass on the next poll), `X-Run-Status` (run status at read time).",
+        }
+    },
+)
+async def get_run_log(
+    run_id: int,
+    request: Request,
+    offset: int = Query(0, ge=0, description="Return only log text after this offset"),
+    follow: bool = Query(False, description="Stream new output until the run finishes"),
+    _user: User = Depends(current_user),
+):
+    """Return a run's log as plain text, optionally incrementally or as a live stream.
+
+    Poll with ``?offset=<X-Log-Offset from the previous response>`` until
+    ``X-Run-Status`` is no longer ``pending``/``running``. Offsets count characters.
+    """
+    store = _store(request)
+    res = await store.get_run_log(run_id, offset)
+    if res is None:
+        raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+    chunk, length, status = res
+
+    if not follow:
+        return PlainTextResponse(
+            chunk, headers={"X-Log-Offset": str(length), "X-Run-Status": status}
+        )
+
+    async def _stream() -> AsyncIterator[str]:
+        nonlocal chunk, length, status
+        if chunk:
+            yield chunk
+        pos = length
+        deadline = time.monotonic() + _FOLLOW_MAX_SECONDS
+        while status in _ACTIVE_STATUSES and time.monotonic() < deadline:
+            await _follow_sleep(_FOLLOW_POLL_SECONDS)
+            nxt = await store.get_run_log(run_id, pos)
+            if nxt is None:
+                return
+            chunk, length, status = nxt
+            if chunk:
+                yield chunk
+            pos = length
+
+    return StreamingResponse(
+        _stream(),
+        media_type="text/plain; charset=utf-8",
+        headers={
+            "X-Run-Status": status,
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/places/{place}/latest")
+async def get_latest_place_run(
+    place: str,
+    request: Request,
+    include_log: bool = Query(True, description="Include the full log_output"),
+    _user: User = Depends(current_user),
+):
+    """Return the most recent health check run for a place (404 if it has none)."""
+    run = await _store(request).get_latest_run(place)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"No health check runs for place {place}")
+    return _run_to_dict(run, include_log=include_log)
 
 
 @router.post("/runs", status_code=202)
