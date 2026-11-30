@@ -97,6 +97,27 @@ Admins manage accounts from **Admin -> Users** (``/admin/users``):
 These actions map directly to the ``/api/users`` endpoints listed in
 :doc:`coordinator`.
 
+.. _web-ui-api-tokens:
+
+API tokens (scripts and agents)
+-------------------------------
+
+Session cookies are for browsers. For scripts, CI jobs and agents, create a personal API token
+from the account menu -> **API tokens** (``/account/tokens``): give it a name and an expiry (30
+days to never). The token (``lgp_...``) is shown **once**; only its hash is stored, so copy it
+then. The page lists each token's prefix, expiry and last-used time and lets you revoke it.
+
+Send it on any request that needs login:
+
+.. code-block:: bash
+
+   curl -H "Authorization: Bearer lgp_..." https://<dashboard-host>/api/auth/me
+
+A token acts as you with your current role (``admin`` tokens can do admin actions). It stops
+working when it expires, is revoked, or your account is disabled or deleted. A token cannot be
+used to create more tokens -- that requires a browser login. The console WebSocket still
+requires a browser session.
+
 Single sign-on (OIDC)
 ----------------------
 

@@ -291,6 +291,15 @@ The API server exposes the following endpoints:
 - ``GET /api/auth/me`` - Current authenticated user (``{"username": "...", "role": "..."}``\ )
 - ``GET /api/auth/oidc/login`` - Redirect to the configured OIDC provider (``404`` if OIDC is disabled)
 - ``GET /api/auth/oidc/callback`` - OIDC redirect target; exchanges the code and sets the session cookie
+- ``GET /api/auth/tokens`` - List your personal API tokens (name, prefix, created/expiry/last-used
+  times; never the token itself)
+- ``POST /api/auth/tokens`` - Create a personal API token (body: ``{"name": "...",
+  "expires_in_days": 90}``\ ; omit ``expires_in_days`` for no expiry). The response's ``token``
+  field is the only time the plaintext is returned. Requires a browser session, not a token.
+- ``DELETE /api/auth/tokens/{token_id}`` - Revoke one of your tokens
+
+Every endpoint that requires login also accepts ``Authorization: Bearer <token>`` with a personal
+API token, acting as the token's owner with the owner's role; see :ref:`web-ui-api-tokens`.
 
 **Users** (admin role required)
 
@@ -302,6 +311,46 @@ The API server exposes the following endpoints:
 - ``PUT /api/users/{user_id}/disabled`` - Enable/disable a user
 
 See :doc:`web-ui-auth` for the full authentication and user-management guide.
+
+**Board health** (login required)
+
+- ``GET /api/board-health/summary`` - Per-place status and latest run for every deployed board
+- ``GET /api/board-health/runs`` - List runs, newest first (filters: ``?place=``, ``?status=``
+  (``pending`` | ``running`` | ``passed`` | ``failed`` | ``busy`` | ``cancelled``), ``?limit=``,
+  ``?offset=``\ ); log text is omitted
+- ``GET /api/board-health/runs/{run_id}`` - One run as JSON, including ``log_output``
+- ``GET /api/board-health/runs/{run_id}/log`` - The run's log as ``text/plain``. With
+  ``?offset=N`` only the text after character ``N`` is returned. Response headers:
+  ``X-Log-Offset`` (pass as ``offset`` on the next poll) and ``X-Run-Status``. Poll until the
+  status is no longer ``pending``/``running``. ``?follow=true`` instead streams new output and
+  closes when the run finishes.
+- ``GET /api/board-health/places/{place}/latest`` - The place's most recent run, including
+  ``log_output`` unless ``?include_log=false``\ ; ``404`` if it has never been checked
+- ``POST /api/board-health/runs`` - Start checks (body: ``{"places": ["..."]}``\ ); returns the
+  created runs with their ids
+- ``POST /api/board-health/runs/{run_id}/cancel`` - Cancel a running check
+
+.. code-block:: bash
+
+   export LG_API=https://<dashboard-host>/api
+   export LG_TOKEN=lgp_...   # from the account menu -> API tokens
+
+   # Latest run for a place, with its log
+   curl -fsS -H "Authorization: Bearer $LG_TOKEN" "$LG_API/board-health/places/mini2/latest"
+
+   # Stream a run's log live until it finishes
+   curl -fsSN -H "Authorization: Bearer $LG_TOKEN" \
+     "$LG_API/board-health/runs/42/log?follow=true"
+
+   # Or poll incrementally
+   off=0
+   while :; do
+     curl -fsS -D hdr.txt -H "Authorization: Bearer $LG_TOKEN" \
+       "$LG_API/board-health/runs/42/log?offset=$off"
+     off=$(tr -d '\r' < hdr.txt | awk -F': ' 'tolower($1)=="x-log-offset"{print $2}')
+     tr -d '\r' < hdr.txt | grep -qiE '^x-run-status: (pending|running)$' || break
+     sleep 2
+   done
 
 **Deployments**
 
