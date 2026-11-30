@@ -16,6 +16,7 @@ import Recordings from "./pages/Recordings";
 import RecordingPlayer from "./pages/RecordingPlayer";
 import Login from "./pages/Login";
 import AdminUsers from "./pages/AdminUsers";
+import ApiTokens from "./pages/ApiTokens";
 import RequireAuth from "./auth/RequireAuth";
 import RequireAdmin from "./auth/RequireAdmin";
 import Deployments from "./pages/Deployments";
@@ -27,6 +28,7 @@ function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/admin/users" element={<RequireAdmin><AdminUsers /></RequireAdmin>} />
+        <Route path="/account/tokens" element={<RequireAuth><ApiTokens /></RequireAuth>} />
         <Route path="/" element={<Dashboard />} />
         <Route path="/places" element={<Places />} />
         <Route path="/resources" element={<Resources />} />

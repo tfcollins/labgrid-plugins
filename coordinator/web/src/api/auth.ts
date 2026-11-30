@@ -28,6 +28,20 @@ export interface ManagedUser {
   has_oidc: boolean;
 }
 
+export interface ApiToken {
+  id: number;
+  name: string;
+  prefix: string;
+  created_at: number;
+  expires_at: number | null;
+  last_used_at: number | null;
+}
+
+/** Create response: the only time the plaintext `token` is ever returned. */
+export interface CreatedApiToken extends ApiToken {
+  token: string;
+}
+
 export const authApi = {
   me: () => request<AuthUser>("/auth/me"),
   login: (username: string, password: string) =>
@@ -66,4 +80,13 @@ export const authApi = {
       method: "PUT",
       body: JSON.stringify({ disabled }),
     }),
+
+  listTokens: () => request<ApiToken[]>("/auth/tokens"),
+  createToken: (name: string, expiresInDays: number | null) =>
+    request<CreatedApiToken>("/auth/tokens", {
+      method: "POST",
+      body: JSON.stringify({ name, expires_in_days: expiresInDays }),
+    }),
+  revokeToken: (id: number) =>
+    request<void>(`/auth/tokens/${id}`, { method: "DELETE" }),
 };

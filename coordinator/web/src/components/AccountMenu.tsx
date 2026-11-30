@@ -22,6 +22,7 @@ export default function AccountMenu() {
         </HStack>
       </MenuButton>
       <MenuList>
+        <MenuItem as={RLink} to="/account/tokens">API tokens</MenuItem>
         {user.role === "admin" && (
           <MenuItem as={RLink} to="/admin/users">Manage users</MenuItem>
         )}
