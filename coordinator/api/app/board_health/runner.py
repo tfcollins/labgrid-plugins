@@ -306,6 +306,9 @@ class HealthCheckRunner:
                     boot_strategy=parsed.get("boot_strategy"),
                     image=parsed.get("image", image),
                     drivers=parsed.get("drivers"),
+                    boot_source=parsed.get("boot_source"),
+                    boot_model=parsed.get("boot_model"),
+                    uname=parsed.get("uname"),
                 )
             else:
                 status = "passed" if proc.returncode == 0 else "failed"

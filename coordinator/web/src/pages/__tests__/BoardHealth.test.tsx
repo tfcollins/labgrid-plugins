@@ -177,4 +177,39 @@ describe("BoardHealth", () => {
     expect(await screen.findByText("Health Check Run #101")).toBeInTheDocument();
     expect(await screen.findByText(/Verified iiod on port 30431/i)).toBeInTheDocument();
   });
+
+  it("shows the boot source, observed model and kernel for a failed identity check", async () => {
+    const observed = {
+      ...mockRuns[0],
+      place_name: "vpk180",
+      status: "failed" as const,
+      image: null,
+      boot_source: "preloaded-sd" as const,
+      boot_model: "Analog Devices AD9081-FMC-EBZ-VPK180 Rev.A",
+      uname: "Linux analog 6.12.77",
+      error_message: "Boot identity mismatch",
+    };
+    vi.mocked(boardHealthApi.getSummary).mockResolvedValue({
+      ...mockSummary,
+      places: [{
+        ...mockSummary.places[0],
+        name: "vpk180",
+        daughter_board: "ad9084",
+        carrier: "vpk180",
+        boot_source: "preloaded-sd",
+        last_run: observed,
+      }],
+    });
+    vi.mocked(boardHealthApi.listRuns).mockResolvedValue([observed]);
+    vi.mocked(boardHealthApi.getRun).mockResolvedValue({ ...observed, log_output: null });
+
+    renderPage();
+    expect(await screen.findByText("Existing SD image")).toBeInTheDocument();
+    expect(screen.getByText(observed.boot_model)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: /Run History & Logs/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Log/i }));
+    expect(await screen.findByText("Booted model")).toBeInTheDocument();
+    expect(screen.getByText(observed.uname)).toBeInTheDocument();
+    expect(screen.getByText(observed.error_message)).toBeInTheDocument();
+  });
 });

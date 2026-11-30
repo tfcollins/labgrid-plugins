@@ -1,8 +1,7 @@
 # Board catalog served by GET /api/catalog and consumed by GET /api/match.
 # Keyed by part (daughter-board / chip). `image` is the default boot image
 # when a request omits --bootfile. `carriers` lists the FPGA carriers a part
-# is valid on; per-carrier maps are intentionally empty for now and are
-# extended with per-surface metadata when those surfaces are built.
+# is valid on and may declare the boot source and expected hardware identity.
 # This file is shipped into the API image at /app/board_catalog.yaml (the
 # default path). Override the location at runtime via LG_BOARD_CATALOG_PATH.
 boards:
@@ -13,11 +12,15 @@ boards:
     image: 2023_R2_P1
     carriers:
       zcu102: {}
-      # vpk180 (lablp) = AD9081-FMC on a Versal VPK180, BootVPK180 restarting
-      # the Versal through the system controller. It boots the Kuiper 2026_R1
-      # already on its SD card (no KuiperRelease resource), so the part-level
-      # `image` above is not applied to it.
-      vpk180: {}
+  ad9084:
+    # VPK180 boots the image already on its SD card. BootVPK180 resets the
+    # Versal through the system controller.
+    carriers:
+      vpk180:
+        health_check:
+          boot_source: preloaded-sd
+          model_contains: AD9084-FMCA-EBZ
+          iio_devices: [axi-ad9084-rx-hpc, axi-ad9084-tx-hpc]
   adrv9009zu11eg:
     # tron = ADRV9009-ZU11EG (dual Talise) on ADRV2CRR-FMC, JTAG boot (BootZynqMPJTAG).
     aliases:

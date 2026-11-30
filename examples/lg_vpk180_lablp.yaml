@@ -1,8 +1,10 @@
-# VPK180 + AD9081-FMC on lablp (place `vpk180`), booted by BootVPK180.
+# VPK180 + AD9084 on lablp (place `vpk180`), booted by BootVPK180.
 #
 # SC-reset-only: there is deliberately no power driver. The board stays
 # powered; the Zynq system controller restarts the Versal with sc_app, and
 # every BootVPK180 retry re-runs those SC commands instead of power-cycling.
+# The coordinator's generated boot environment also uses the sequenced
+# Board 4 (card) and Board 3 (carrier) power switch.
 #
 # Exporter group (lablp /etc/labgrid/exporter.yaml, group `vpk180`):
 #   sc-port      (RawSerialPort) -> FT4232H if03 (system controller, petalinux)
@@ -23,7 +25,7 @@ targets:
       RemotePlace:
         name: vpk180
     features:
-      - ad9081
+      - ad9084
       - vpk180
     # Named drivers need labgrid's list form (`- Class: {name: ...}`); two
     # consoles of the same class must each bind their port explicitly.
