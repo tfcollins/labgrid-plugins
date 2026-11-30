@@ -28,6 +28,7 @@ from .routers import (
     reservations,
     resources,
     sdmux,
+    tokens,
     users,
 )
 from .ws import router as ws_router
@@ -223,6 +224,7 @@ app.include_router(health.router, prefix="/api")
 app.include_router(board_health.router, prefix="/api")
 app.include_router(catalog.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
+app.include_router(tokens.router, prefix="/api")
 app.include_router(deployments.router, prefix="/api")
 app.include_router(history.router, prefix="/api")
 app.include_router(places.router, prefix="/api")
