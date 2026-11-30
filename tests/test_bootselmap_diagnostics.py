@@ -101,3 +101,33 @@ def test_wait_for_virtex_boot_success_saves_dmesg(tmp_path):
         _undecorated_transition()(s, Status.wait_for_virtex_boot, step=mock.MagicMock())
     assert (tmp_path / "01_booted_virtex.dmesg.txt").exists()
     assert s.status == Status.wait_for_virtex_boot
+
+
+class _StopPolling(BaseException):
+    """Escapes the poll loop; BaseException so the retry handler does not catch it."""
+
+
+def test_wait_for_virtex_boot_retries_serial_timeouts():
+    s = _strategy()
+    s.iio_jesd_driver_name = "axi-ad9084-rx-hpc"
+    s.shell.run.side_effect = [
+        TimeoutError("kernel output interleaved"),
+        (["iio_attr: Error : could not find device (axi-ad9084-rx-hpc)"], [], 1),
+        TimeoutError("kernel output interleaved"),
+        _StopPolling,
+    ]
+    with (
+        mock.patch("adi_lg_plugins.strategies.bootselmap.time.sleep"),
+        pytest.raises(_StopPolling),
+    ):
+        s._wait_for_virtex_boot()
+    assert s.shell.run.call_count == 4
+
+
+def test_wait_for_virtex_boot_gives_up_after_consecutive_timeouts():
+    s = _strategy()
+    s.iio_jesd_driver_name = "axi-ad9084-rx-hpc"
+    s.shell.run.side_effect = TimeoutError("console hung")
+    with mock.patch("adi_lg_plugins.strategies.bootselmap.time.sleep"), pytest.raises(TimeoutError):
+        s._wait_for_virtex_boot()
+    assert s.shell.run.call_count == 10

@@ -209,10 +209,28 @@ class BootSelMap(Strategy):
         found_device = False
         self.logger.info(f"Waiting for IIO JESD device ({self.iio_jesd_driver_name}) to appear...")
         driver_up_delay = 120
+        max_consecutive_timeouts = 10
+        consecutive_timeouts = 0
         for t in range(driver_up_delay):
-            stdout, stderr, returncode = self.shell.run(
-                f"iio_attr -d {self.iio_jesd_driver_name} jesd204_fsm_state", timeout=4
-            )
+            try:
+                stdout, stderr, returncode = self.shell.run(
+                    f"iio_attr -d {self.iio_jesd_driver_name} jesd204_fsm_state", timeout=4
+                )
+            except Exception as e:
+                # Kernel messages printed to the serial console (e.g. the JESD204
+                # bring-up when console_loglevel is raised) can interleave with the
+                # shell markers and make a single poll time out. Retry instead of
+                # failing the boot, but give up if the console stays unresponsive.
+                consecutive_timeouts += 1
+                self.logger.warning(
+                    f"Poll for {self.iio_jesd_driver_name} failed "
+                    f"({consecutive_timeouts}/{max_consecutive_timeouts}): {e!s:.120}"
+                )
+                if consecutive_timeouts >= max_consecutive_timeouts:
+                    raise
+                time.sleep(1)
+                continue
+            consecutive_timeouts = 0
             if isinstance(stdout, list):
                 stdout = "\n".join(stdout)
             stdout = str(stdout).strip()
