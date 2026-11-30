@@ -169,6 +169,10 @@ class BootSelMap(Strategy):
         if self.console_loglevel is None:
             return
         before = self._ssh_run_best_effort("cat /proc/sys/kernel/printk")
+        try:
+            self._saved_console_level = int(before.split()[0])
+        except (AttributeError, IndexError, ValueError):
+            self._saved_console_level = None
         # plymouth switches kernel console output off while it runs, and it keeps
         # running for the whole serial autologin session. Stop it, switch console
         # output back on, then set the requested level.
@@ -181,6 +185,39 @@ class BootSelMap(Strategy):
             f"Kernel console printk levels: before={before!r} after={after!r} "
             f"(requested console level {self.console_loglevel})"
         )
+
+    def _restore_kernel_console(self):
+        """Put the console level back so kernel messages stop disturbing the serial shell."""
+        level = getattr(self, "_saved_console_level", None)
+        if self.console_loglevel is None or level is None:
+            return
+        self._ssh_run_best_effort(f"dmesg --console-level {level}")
+        self._saved_console_level = None
+        self.logger.info(f"Kernel console level restored to {level}")
+
+    def _run_on_dut(self, cmd, timeout=None):
+        """Run a command during the Virtex boot wait; return (combined output, exit code).
+
+        The serial shell is used by default. With console_loglevel raised, kernel
+        messages interleave with the shell's markers and a timed-out command can
+        leave the shell at a continuation prompt, so SSH is used instead.
+        """
+        kwargs = {} if timeout is None else {"timeout": timeout}
+        if self.console_loglevel is None:
+            stdout, stderr, returncode = self.shell.run(cmd, **kwargs)
+        else:
+            self.target.activate(self.ssh)
+            try:
+                stdout, stderr, returncode = self.ssh.run(cmd, **kwargs)
+            finally:
+                self.target.deactivate(self.ssh)
+        lines = []
+        for part in (stdout, stderr):
+            if isinstance(part, list):
+                lines.extend(part)
+            elif part:
+                lines.append(str(part))
+        return "\n".join(lines).strip(), returncode
 
     def _save_dmesg(self, tag):
         """Write the DUT's kernel log to dmesg_log_dir as NN_<tag>.dmesg.txt; return the path."""
@@ -209,32 +246,30 @@ class BootSelMap(Strategy):
         found_device = False
         self.logger.info(f"Waiting for IIO JESD device ({self.iio_jesd_driver_name}) to appear...")
         driver_up_delay = 120
-        max_consecutive_timeouts = 10
-        consecutive_timeouts = 0
+        poll_cmd = f"iio_attr -d {self.iio_jesd_driver_name} jesd204_fsm_state"
+        # Over SSH each poll is an independent session, so a poll that fails or
+        # times out (iio_attr can block while the driver is still probing) is
+        # just "not ready yet". On the serial shell a timeout is fatal, as before.
+        use_ssh = self.console_loglevel is not None
+        max_failed_polls = 10
+        failed_polls = 0
         for t in range(driver_up_delay):
             try:
-                stdout, stderr, returncode = self.shell.run(
-                    f"iio_attr -d {self.iio_jesd_driver_name} jesd204_fsm_state", timeout=4
-                )
-            except Exception as e:
-                # Kernel messages printed to the serial console (e.g. the JESD204
-                # bring-up when console_loglevel is raised) can interleave with the
-                # shell markers and make a single poll time out. Retry instead of
-                # failing the boot, but give up if the console stays unresponsive.
-                consecutive_timeouts += 1
+                stdout, returncode = self._run_on_dut(poll_cmd, timeout=30 if use_ssh else 4)
+            except Exception as exc:
+                if not use_ssh:
+                    raise
+                failed_polls += 1
                 self.logger.warning(
                     f"Poll for {self.iio_jesd_driver_name} failed "
-                    f"({consecutive_timeouts}/{max_consecutive_timeouts}): {e!s:.120}"
+                    f"({failed_polls}/{max_failed_polls}): {exc!s:.120}"
                 )
-                if consecutive_timeouts >= max_consecutive_timeouts:
+                if failed_polls >= max_failed_polls:
                     raise
                 time.sleep(1)
                 continue
-            consecutive_timeouts = 0
-            if isinstance(stdout, list):
-                stdout = "\n".join(stdout)
-            stdout = str(stdout).strip()
-            if "could not find device" in stdout:
+            failed_polls = 0
+            if "could not find device" in stdout or (use_ssh and returncode != 0):
                 self.logger.info(
                     f"Still waiting for IIO JESD device... ({t + 1}/{driver_up_delay})"
                 )
@@ -246,10 +281,7 @@ class BootSelMap(Strategy):
 
         if not found_device:
             # Get dmesg output for debugging
-            dmesg_output, _, _ = self.shell.run("dmesg", timeout=10)
-            if isinstance(dmesg_output, list):
-                dmesg_output = "\n".join(dmesg_output)
-            dmesg_output = str(dmesg_output).strip()
+            dmesg_output, _ = self._run_on_dut("dmesg", timeout=10)
             self.logger.warning("-" * 40)
             self.logger.warning("DEBUG: dmesg output")
             self.logger.warning("-" * 40)
@@ -262,7 +294,7 @@ class BootSelMap(Strategy):
         # Device available, restart iiod so remote works
         time.sleep(5)
         self.logger.info("Restarting IIOD service to ensure remote access...")
-        self.shell.run("systemctl restart iiod.service")
+        self._run_on_dut("systemctl restart iiod.service")
         time.sleep(3)
 
         jesd_finished = False
@@ -301,7 +333,7 @@ class BootSelMap(Strategy):
 
         # Restart IIOD
         self.logger.info("Restarting IIOD service...")
-        self.shell.run("systemctl restart iiod.service")
+        self._run_on_dut("systemctl restart iiod.service")
 
         self.shell.bypass_login = False
         self.target.deactivate(self.shell)
@@ -580,6 +612,7 @@ class BootSelMap(Strategy):
                 # timeout alike; if the DUT is hung the SSH attempt just times out.
                 self._save_dmesg("virtex_boot_failed")
                 raise
+            self._restore_kernel_console()
             self._save_dmesg("booted_virtex")
 
         elif status == Status.shell:

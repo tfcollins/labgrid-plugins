@@ -104,16 +104,46 @@ def test_wait_for_virtex_boot_success_saves_dmesg(tmp_path):
 
 
 class _StopPolling(BaseException):
-    """Escapes the poll loop; BaseException so the retry handler does not catch it."""
+    """Escapes the poll loop; BaseException so no handler in the strategy catches it."""
 
 
-def test_wait_for_virtex_boot_retries_serial_timeouts():
-    s = _strategy()
+NOT_FOUND = "iio_attr: Error : could not find device (axi-ad9084-rx-hpc)"
+
+
+def _polling_strategy(console_loglevel=None):
+    s = _strategy(console_loglevel=console_loglevel)
     s.iio_jesd_driver_name = "axi-ad9084-rx-hpc"
-    s.shell.run.side_effect = [
-        TimeoutError("kernel output interleaved"),
-        (["iio_attr: Error : could not find device (axi-ad9084-rx-hpc)"], [], 1),
-        TimeoutError("kernel output interleaved"),
+    return s
+
+
+def test_wait_for_virtex_boot_polls_serial_shell_by_default():
+    s = _polling_strategy()
+    s.shell.run.side_effect = [([NOT_FOUND], [], 1), _StopPolling]
+    with (
+        mock.patch("adi_lg_plugins.strategies.bootselmap.time.sleep"),
+        pytest.raises(_StopPolling),
+    ):
+        s._wait_for_virtex_boot()
+    assert s.shell.run.call_count == 2
+    assert s.shell.run.call_args.kwargs == {"timeout": 4}
+    s.ssh.run.assert_not_called()
+
+
+def test_wait_for_virtex_boot_serial_timeout_is_fatal():
+    s = _polling_strategy()
+    s.shell.run.side_effect = TimeoutError("serial")
+    with pytest.raises(TimeoutError):
+        s._wait_for_virtex_boot()
+    assert s.shell.run.call_count == 1
+
+
+def test_wait_for_virtex_boot_polls_over_ssh_when_console_level_is_raised():
+    s = _polling_strategy(console_loglevel=7)
+    # Over SSH "could not find device" arrives on stderr.
+    s.ssh.run.side_effect = [
+        ([], [NOT_FOUND], 1),
+        TimeoutError("iio_attr blocked during probe"),
+        ([], [], 255),
         _StopPolling,
     ]
     with (
@@ -121,13 +151,41 @@ def test_wait_for_virtex_boot_retries_serial_timeouts():
         pytest.raises(_StopPolling),
     ):
         s._wait_for_virtex_boot()
-    assert s.shell.run.call_count == 4
+    assert s.ssh.run.call_count == 4
+    s.shell.run.assert_not_called()
 
 
-def test_wait_for_virtex_boot_gives_up_after_consecutive_timeouts():
-    s = _strategy()
-    s.iio_jesd_driver_name = "axi-ad9084-rx-hpc"
-    s.shell.run.side_effect = TimeoutError("console hung")
+def test_wait_for_virtex_boot_gives_up_after_consecutive_ssh_failures():
+    s = _polling_strategy(console_loglevel=7)
+    s.ssh.run.side_effect = TimeoutError("DUT hung")
     with mock.patch("adi_lg_plugins.strategies.bootselmap.time.sleep"), pytest.raises(TimeoutError):
         s._wait_for_virtex_boot()
-    assert s.shell.run.call_count == 10
+    assert s.ssh.run.call_count == 10
+
+
+def test_console_level_is_saved_and_restored():
+    s = _strategy(console_loglevel=7)
+    s.ssh.run.return_value = (["3\t4\t1\t3"], [], 0)
+    s._enable_kernel_console()
+    s.ssh.run.reset_mock()
+    s._restore_kernel_console()
+    s.ssh.run.assert_called_once_with("dmesg --console-level 3", timeout=30)
+    # A second restore has nothing left to do.
+    s._restore_kernel_console()
+    s.ssh.run.assert_called_once()
+
+
+def test_restore_console_level_noop_when_not_raised():
+    s = _strategy()
+    s._restore_kernel_console()
+    s.ssh.run.assert_not_called()
+
+
+def test_wait_for_virtex_boot_success_restores_console_level(tmp_path):
+    s = _strategy(tmp_path, console_loglevel=7)
+    s._saved_console_level = 3
+    s.transition = mock.MagicMock()
+    with mock.patch.object(s, "_wait_for_virtex_boot"):
+        _undecorated_transition()(s, Status.wait_for_virtex_boot, step=mock.MagicMock())
+    commands = [c.args[0] for c in s.ssh.run.call_args_list]
+    assert commands == ["dmesg --console-level 3", "dmesg --decode"]
