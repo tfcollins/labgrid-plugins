@@ -197,13 +197,18 @@ def boot_soc_ssh(config, release, kernel, bootbin, devicetree, target, state):
     type=click.Path(exists=True),
     help="Path to an SD card image to flash (overrides the strategy default)",
 )
+@click.option(
+    "--cache-path",
+    default="~/.labgrid/kuiper_releases",
+    help="Where to cache a downloaded Kuiper release image",
+)
 @click.option("--target", "-t", default="main", help="Target name in config (default: main)")
 @click.option(
     "--state",
     default="sd_flash_done",
     help="Target state to transition to (default: sd_flash_done)",
 )
-def recover(config, release, sd_image, target, state):
+def recover(config, release, sd_image, cache_path, target, state):
     """Recover a Zynq-7000 board via JTAG (BootZynq7000JTAGRecovery).
 
     Bootstraps U-Boot over JTAG, TFTP-boots a RAM-rooted recovery Linux, then
@@ -221,6 +226,10 @@ def recover(config, release, sd_image, target, state):
         logging.warning(f"Could not find KuiperRelease resource: {e}")
 
     strategy = tg.get_driver("BootZynq7000JTAGRecovery")
+    if release:
+        from adi_lg_plugins.drivers.kuiperdldriver import download_release_image
+
+        sd_image = download_release_image(release, cache_path, logger=logging.getLogger(__name__))
     if sd_image:
         strategy.sd_image_path = os.path.abspath(sd_image)
         logging.info(f"Overriding SD image path: {strategy.sd_image_path}")

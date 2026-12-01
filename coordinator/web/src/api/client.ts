@@ -1,8 +1,9 @@
 const API_BASE = import.meta.env.VITE_API_URL || "/api";
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const isFormData = options?.body instanceof FormData;
   const resp = await fetch(`${API_BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
+    headers: isFormData ? undefined : { "Content-Type": "application/json" },
     credentials: "include",
     ...options,
   });
@@ -74,6 +75,12 @@ export interface HealthStatus {
   coordinator_address: string;
 }
 
+export interface RecoverOptions {
+  state?: "sd_flash_done" | "sd_boot_verified";
+  release?: string;
+  image?: File;
+}
+
 export interface Event {
   id: number;
   timestamp: number;
@@ -142,11 +149,15 @@ export const api = {
     request(`/places/${name}/acquire`, { method: "POST" }),
   releasePlace: (name: string) =>
     request(`/places/${name}/release`, { method: "POST" }),
-  recoverPlace: (name: string) =>
-    request<{ place: string; state: string; stdout: string; ok: boolean }>(
-      `/places/${name}/recover`,
-      { method: "POST" },
-    ),
+  recoverPlace: (name: string, options: RecoverOptions = {}) => {
+    const form = new FormData();
+    if (options.release) form.set("release", options.release);
+    if (options.image) form.set("image", options.image);
+    return request<{ place: string; state: string; stdout: string; ok: boolean }>(
+      `/places/${name}/recover${options.state ? `?state=${encodeURIComponent(options.state)}` : ""}`,
+      { method: "POST", body: form },
+    );
+  },
   setPlaceTags: (name: string, tags: Record<string, string>) =>
     request(`/places/${name}/tags`, {
       method: "PUT",

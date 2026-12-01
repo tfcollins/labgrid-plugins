@@ -9,7 +9,7 @@ import {
 import StatusPill from "../components/ui/StatusPill";
 import { MdDelete, MdEdit, MdAdd, MdHealing } from "react-icons/md";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api } from "../api/client";
+import { api, type RecoverOptions } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { isPowerResource } from "../api/power";
 import { isSDMuxResource } from "../api/sdmux";
@@ -55,6 +55,9 @@ export default function PlaceDetail() {
   const tagsModal = useDisclosure();
   const recoverModal = useDisclosure();
   const [tagRows, setTagRows] = useState<TagRow[]>([]);
+  const [recoverySource, setRecoverySource] = useState<"release" | "image">("release");
+  const [recoveryRelease, setRecoveryRelease] = useState("2023_R2_P1");
+  const [recoveryImage, setRecoveryImage] = useState<File | undefined>();
 
   useEffect(() => {
     if (name) record(name);
@@ -121,7 +124,7 @@ export default function PlaceDetail() {
       }),
   });
   const recoverM = useMutation({
-    mutationFn: () => api.recoverPlace(name),
+    mutationFn: (options: RecoverOptions) => api.recoverPlace(name, options),
     onSuccess: () => {
       toast({ status: "success", title: "Recovery complete" });
       recoverModal.onClose();
@@ -405,17 +408,60 @@ export default function PlaceDetail() {
             <ModalCloseButton />
             <ModalBody>
               <Text>
-                This reflashes the SD card (erasing it) and runs for several minutes. The place
+                This reflashes the full SD card (erasing it) and runs for several minutes. The place
                 stays held for the duration. The request is synchronous — if a proxy or the browser
                 times out first, recovery keeps running on the server.
               </Text>
+              <FormControl mt={4}>
+                <FormLabel htmlFor="recovery-source">Image source</FormLabel>
+                <Select
+                  id="recovery-source"
+                  value={recoverySource}
+                  onChange={(e) => setRecoverySource(e.target.value as "release" | "image")}
+                >
+                  <option value="release">Kuiper release</option>
+                  <option value="image">Custom .img file</option>
+                </Select>
+              </FormControl>
+              {recoverySource === "release" ? (
+                <FormControl mt={3}>
+                  <FormLabel htmlFor="recovery-release">Kuiper release</FormLabel>
+                  <Select
+                    id="recovery-release"
+                    value={recoveryRelease}
+                    onChange={(e) => setRecoveryRelease(e.target.value)}
+                  >
+                    <option value="2023_R2_P1">2023_R2_P1</option>
+                    <option value="2019_R1">2019_R1</option>
+                    <option value="2018_R2">2018_R2</option>
+                  </Select>
+                </FormControl>
+              ) : (
+                <FormControl mt={3} isRequired>
+                  <FormLabel htmlFor="recovery-image">Custom SD image</FormLabel>
+                  <Input
+                    id="recovery-image"
+                    type="file"
+                    accept=".img"
+                    onChange={(e) => setRecoveryImage(e.target.files?.[0])}
+                  />
+                  <Text mt={1} fontSize="xs" color="text.secondary">
+                    Upload a raw .img file. It is removed from the server after this recovery completes.
+                  </Text>
+                </FormControl>
+              )}
             </ModalBody>
             <ModalFooter>
               <Button mr={2} onClick={recoverModal.onClose}>Cancel</Button>
               <Button
                 colorScheme="red"
                 isLoading={recoverM.isPending}
-                onClick={() => recoverM.mutate()}
+                isDisabled={recoverySource === "image" && !recoveryImage}
+                onClick={() => recoverM.mutate(
+                  recoverySource === "release"
+                    ? { release: recoveryRelease }
+                    : { image: recoveryImage },
+                )}
               >
                 Recover board
               </Button>

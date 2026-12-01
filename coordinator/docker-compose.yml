@@ -30,6 +30,9 @@ services:
       - LG_NETBOX_VERIFY
       - LG_NETBOX_CA_BUNDLE
       - LG_NETBOX_CACHE_TTL_SECONDS
+      - LG_RECOVERY_UPLOAD_DIR
+      - LG_RECOVERY_UPLOAD_MAX_BYTES
+      - LG_RECOVERY_RELEASE_CACHE_DIR
     volumes:
       - api-data:/data
       - ~/.ssh:/etc/ssh-host-keys:ro

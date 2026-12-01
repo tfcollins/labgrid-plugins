@@ -133,6 +133,24 @@ describe("PlaceDetail", () => {
     fireEvent.click(await screen.findByRole("button", { name: /recover/i }));
     // confirm modal: the destructive confirm button
     fireEvent.click(await screen.findByRole("button", { name: /^recover board$/i }));
-    await waitFor(() => expect(api.recoverPlace).toHaveBeenCalledWith("vcu118-lab1"));
+    await waitFor(() => expect(api.recoverPlace).toHaveBeenCalledWith(
+      "vcu118-lab1", { release: "2023_R2_P1" },
+    ));
+  });
+
+  it("submits a selected custom image", async () => {
+    const { api } = await import("../../api/client");
+    vi.mocked(api.getPlace).mockResolvedValue({
+      name: "vcu118-lab1", aliases: [], comment: "", tags: {}, matches: [], acquired: "alice",
+      acquired_resources: [], allowed: [], created: 0, changed: 0, reservation: null,
+      acquired_username: "alice",
+    });
+    render(wrap(<PlaceDetail />));
+    fireEvent.click(await screen.findByRole("button", { name: /recover/i }));
+    fireEvent.change(screen.getByLabelText(/image source/i), { target: { value: "image" } });
+    const image = new File(["image"], "custom.img", { type: "application/octet-stream" });
+    fireEvent.change(screen.getByLabelText(/custom sd image/i), { target: { files: [image] } });
+    fireEvent.click(screen.getByRole("button", { name: /^recover board$/i }));
+    await waitFor(() => expect(api.recoverPlace).toHaveBeenCalledWith("vcu118-lab1", { image }));
   });
 });

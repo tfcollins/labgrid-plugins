@@ -20,6 +20,7 @@ dependencies = [
     "itsdangerous>=2.2.0",
     "labgrid>=25.0",
     "croniter>=2.0",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]
