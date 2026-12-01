@@ -43,6 +43,19 @@ class Status(enum.Enum):
     soft_off = 10
 
 
+def _parse_console_loglevel(value):
+    """Return value as a kernel console loglevel int (0-8), or None when unset."""
+    if value is None or value == "":
+        return None
+    try:
+        level = int(value)
+    except (TypeError, ValueError) as exc:
+        raise StrategyError(f"console_loglevel must be an integer 0-8, got {value!r}") from exc
+    if not 0 <= level <= 8:
+        raise StrategyError(f"console_loglevel must be an integer 0-8, got {level}")
+    return level
+
+
 @target_factory.reg_driver
 @attr.s(eq=False)
 class BootSelMap(Strategy):
@@ -79,12 +92,27 @@ class BootSelMap(Strategy):
     local_overlay_filename = attr.ib(default=None)
     local_bitstream_filename = attr.ib(default=None)
     pre_load_commands = attr.ib(default=None)
+    # Kernel console loglevel (0-8) to restore on the serial console right
+    # before the SelMap load, or None to leave the console alone. Debian images
+    # run plymouth, which switches kernel console output off once userspace
+    # starts, so the overlay load and the driver probes it triggers never reach
+    # the serial log -- the only log that survives a hang.
+    console_loglevel = attr.ib(default=None)
+    # Host directory to write the DUT's dmesg into after the SelMap load and
+    # when the Virtex boot fails, or None to skip saving it.
+    dmesg_log_dir = attr.ib(default=None)
 
     def __attrs_post_init__(self):
         super().__attrs_post_init__()
         self._copied_pre_boot_files = False
         self._copied_post_boot_files = False
         self._rebooted_after_boot_file_update = False
+        self._dmesg_capture_count = 0
+
+        self.console_loglevel = _parse_console_loglevel(
+            os.environ.get("LG_SM_CONSOLE_LOGLEVEL") or self.console_loglevel
+        )
+        self.dmesg_log_dir = os.environ.get("LG_SM_DMESG_DIR") or self.dmesg_log_dir
 
         # Override if environment variable is set
         self.local_kernel_filename = os.environ.get("LG_SM_KERNEL", self.local_kernel_filename)
@@ -115,6 +143,220 @@ class BootSelMap(Strategy):
                 if not os.path.isfile(local_path):
                     raise StrategyError(f"Local post-boot file {local_path} does not exist")
                 self.logger.info(f"Using local post-boot file: {local_path}")
+
+    def _ssh_run_best_effort(self, cmd, timeout=30):
+        """Run a diagnostic command over SSH; return its stdout text, or None on failure.
+
+        Diagnostics must never fail a passing boot or hide the original error of
+        a failing one, so every exception is logged and swallowed.
+        """
+        try:
+            self.target.activate(self.ssh)
+            try:
+                stdout, stderr, returncode = self.ssh.run(cmd, timeout=timeout)
+            finally:
+                self.target.deactivate(self.ssh)
+        except Exception as exc:
+            self.logger.warning(f"Diagnostic command '{cmd}' failed: {exc}")
+            return None
+        if returncode != 0:
+            stderr_str = "\n".join(stderr) if isinstance(stderr, list) else str(stderr)
+            self.logger.warning(f"Diagnostic command '{cmd}' exited {returncode}: {stderr_str}")
+        return "\n".join(stdout) if isinstance(stdout, list) else str(stdout)
+
+    def _enable_kernel_console(self):
+        """Restore live kernel messages on the serial console before the SelMap load."""
+        if self.console_loglevel is None:
+            return
+        before = self._ssh_run_best_effort("cat /proc/sys/kernel/printk")
+        try:
+            self._saved_console_level = int(before.split()[0])
+        except (AttributeError, IndexError, ValueError):
+            self._saved_console_level = None
+        # plymouth switches kernel console output off while it runs, and it keeps
+        # running for the whole serial autologin session. Stop it, switch console
+        # output back on, then set the requested level.
+        self._ssh_run_best_effort(
+            "plymouth quit 2>/dev/null; dmesg --console-on; "
+            f"dmesg --console-level {self.console_loglevel}"
+        )
+        after = self._ssh_run_best_effort("cat /proc/sys/kernel/printk")
+        self.logger.info(
+            f"Kernel console printk levels: before={before!r} after={after!r} "
+            f"(requested console level {self.console_loglevel})"
+        )
+
+    def _restore_kernel_console(self):
+        """Put the console level back so kernel messages stop disturbing the serial shell."""
+        level = getattr(self, "_saved_console_level", None)
+        if self.console_loglevel is None or level is None:
+            return
+        self._ssh_run_best_effort(f"dmesg --console-level {level}")
+        self._saved_console_level = None
+        self.logger.info(f"Kernel console level restored to {level}")
+
+    def _drain_serial(self, max_reads=256):
+        """Read whatever the DUT has printed on the serial console, without sending anything.
+
+        While commands go over SSH nothing else reads the serial port, so kernel
+        messages would never reach the console log. Reading them here records
+        them there and keeps stale output away from the serial shell's markers.
+        """
+        console = getattr(self.shell, "console", None)
+        if console is None:
+            return
+        try:
+            for _ in range(max_reads):
+                console.read(size=1, max_size=65536, timeout=0.0)
+        except Exception:
+            # labgrid raises TIMEOUT once the port is empty; anything else is
+            # not worth failing the boot over.
+            pass
+
+    def _run_on_dut(self, cmd, timeout=None):
+        """Run a command during the Virtex boot wait; return (combined output, exit code).
+
+        The serial shell is used by default. With console_loglevel raised, kernel
+        messages interleave with the shell's markers and a timed-out command can
+        leave the shell at a continuation prompt, so SSH is used instead.
+        """
+        kwargs = {} if timeout is None else {"timeout": timeout}
+        if self.console_loglevel is None:
+            stdout, stderr, returncode = self.shell.run(cmd, **kwargs)
+        else:
+            self.target.activate(self.ssh)
+            try:
+                stdout, stderr, returncode = self.ssh.run(cmd, **kwargs)
+            finally:
+                self.target.deactivate(self.ssh)
+                self._drain_serial()
+        lines = []
+        for part in (stdout, stderr):
+            if isinstance(part, list):
+                lines.extend(part)
+            elif part:
+                lines.append(str(part))
+        return "\n".join(lines).strip(), returncode
+
+    def _save_dmesg(self, tag):
+        """Write the DUT's kernel log to dmesg_log_dir as NN_<tag>.dmesg.txt; return the path."""
+        if not self.dmesg_log_dir:
+            return None
+        output = self._ssh_run_best_effort("dmesg --decode")
+        if output is None:
+            return None
+        self._dmesg_capture_count += 1
+        path = os.path.join(self.dmesg_log_dir, f"{self._dmesg_capture_count:02d}_{tag}.dmesg.txt")
+        try:
+            os.makedirs(self.dmesg_log_dir, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(output + "\n")
+        except OSError as exc:
+            self.logger.warning(f"Could not write dmesg to {path}: {exc}")
+            return None
+        self.logger.info(f"Saved DUT dmesg to {path}")
+        return path
+
+    def _wait_for_virtex_boot(self):
+        """Wait for the Virtex JESD device to register and its JESD FSM to finish."""
+        self.shell.bypass_login = True
+        self.target.activate(self.shell)
+        # Check for device to register
+        found_device = False
+        self.logger.info(f"Waiting for IIO JESD device ({self.iio_jesd_driver_name}) to appear...")
+        driver_up_delay = 120
+        poll_cmd = f"iio_attr -d {self.iio_jesd_driver_name} jesd204_fsm_state"
+        # Over SSH each poll is an independent session, so a poll that fails or
+        # times out (iio_attr can block while the driver is still probing) is
+        # just "not ready yet". On the serial shell a timeout is fatal, as before.
+        use_ssh = self.console_loglevel is not None
+        max_failed_polls = 10
+        failed_polls = 0
+        for t in range(driver_up_delay):
+            try:
+                stdout, returncode = self._run_on_dut(poll_cmd, timeout=30 if use_ssh else 4)
+            except Exception as exc:
+                if not use_ssh:
+                    raise
+                failed_polls += 1
+                self.logger.warning(
+                    f"Poll for {self.iio_jesd_driver_name} failed "
+                    f"({failed_polls}/{max_failed_polls}): {exc!s:.120}"
+                )
+                if failed_polls >= max_failed_polls:
+                    raise
+                time.sleep(1)
+                continue
+            failed_polls = 0
+            if "could not find device" in stdout or (use_ssh and returncode != 0):
+                self.logger.info(
+                    f"Still waiting for IIO JESD device... ({t + 1}/{driver_up_delay})"
+                )
+            else:
+                self.logger.info(f"IIO JESD device found: {stdout}")
+                found_device = True
+                break
+            time.sleep(1)
+
+        if not found_device:
+            # Get dmesg output for debugging
+            dmesg_output, _ = self._run_on_dut("dmesg", timeout=10)
+            self.logger.warning("-" * 40)
+            self.logger.warning("DEBUG: dmesg output")
+            self.logger.warning("-" * 40)
+            self.logger.warning(f"\n{dmesg_output}\n")
+            self.logger.warning("-" * 40)
+            raise StrategyError(
+                "Virtex did not boot successfully within timeout (device not found)"
+            )
+
+        # Device available, restart iiod so remote works
+        time.sleep(5)
+        self.logger.info("Restarting IIOD service to ensure remote access...")
+        self._run_on_dut("systemctl restart iiod.service")
+        time.sleep(3)
+
+        jesd_finished = False
+        self.logger.info("Waiting for JESD FSM to reach post_running_stage...")
+        data_mode_ready = False
+        fsm_links_up_delay = 200
+
+        # Import lazily: loading the strategy registry must not require a
+        # working host libiio shared library when SelMap is unused.
+        import iio
+
+        ctx = iio.Context(f"ip:{self.ssh.networkservice.address}")
+        if not ctx:
+            raise StrategyError("Failed to create IIO context for checking JESD link modes")
+        dev = ctx.find_device(self.iio_jesd_driver_name)
+        if not dev:
+            raise StrategyError(
+                f"Failed to find IIO device {self.iio_jesd_driver_name} for checking JESD link modes"
+            )
+
+        # Check for JESD FSM state and link modes
+        for t in range(fsm_links_up_delay):
+            jesd204_fsm_state = dev.attrs[self.iio_jesd_link_mode_attr].value
+            self.logger.info(f"JESD FSM state: {jesd204_fsm_state} ({t + 1}/{fsm_links_up_delay})")
+            if "opt_post_running_stage" in jesd204_fsm_state or "link" in jesd204_fsm_state:
+                jesd_finished = True
+                data_mode_ready = True
+                self.logger.info("JESD FSM reached post_running_stage and links are in DATA mode")
+                break
+            time.sleep(1)
+
+        if not jesd_finished:
+            raise StrategyError("Virtex JESD did not finish successfully within timeout")
+        if not data_mode_ready:
+            raise StrategyError("Virtex JESD links are not in DATA mode")
+
+        # Restart IIOD
+        self.logger.info("Restarting IIOD service...")
+        self._run_on_dut("systemctl restart iiod.service")
+
+        self.shell.bypass_login = False
+        self.target.deactivate(self.shell)
+        self.logger.info("Virtex (secondary FPGA) booted successfully")
 
     @never_retry
     @step()
@@ -350,6 +592,7 @@ class BootSelMap(Strategy):
         elif status == Status.trigger_selmap_boot:
             self.transition(Status.update_virtex_boot_files)
             self.logger.info("Triggering SelMap boot for secondary Virtex FPGA...")
+            self._enable_kernel_console()
             self.target.activate(self.ssh)
             if self.pre_load_commands:
                 if isinstance(self.pre_load_commands, str):
@@ -377,100 +620,19 @@ class BootSelMap(Strategy):
             print(f"SelMap boot trigger output:\n{out}")
             self.target.deactivate(self.ssh)
             self.logger.info("SelMap boot trigger script executed")
+            self._save_dmesg("after_selmap")
 
         elif status == Status.wait_for_virtex_boot:
             self.transition(Status.trigger_selmap_boot)
-            self.shell.bypass_login = True
-            self.target.activate(self.shell)
-            # Check for device to register
-            found_device = False
-            self.logger.info(
-                f"Waiting for IIO JESD device ({self.iio_jesd_driver_name}) to appear..."
-            )
-            driver_up_delay = 120
-            for t in range(driver_up_delay):
-                stdout, stderr, returncode = self.shell.run(
-                    f"iio_attr -d {self.iio_jesd_driver_name} jesd204_fsm_state", timeout=4
-                )
-                if isinstance(stdout, list):
-                    stdout = "\n".join(stdout)
-                stdout = str(stdout).strip()
-                if "could not find device" in stdout:
-                    self.logger.info(
-                        f"Still waiting for IIO JESD device... ({t + 1}/{driver_up_delay})"
-                    )
-                else:
-                    self.logger.info(f"IIO JESD device found: {stdout}")
-                    found_device = True
-                    break
-                time.sleep(1)
-
-            if not found_device:
-                # Get dmesg output for debugging
-                dmesg_output, _, _ = self.shell.run("dmesg", timeout=10)
-                if isinstance(dmesg_output, list):
-                    dmesg_output = "\n".join(dmesg_output)
-                dmesg_output = str(dmesg_output).strip()
-                self.logger.warning("-" * 40)
-                self.logger.warning("DEBUG: dmesg output")
-                self.logger.warning("-" * 40)
-                self.logger.warning(f"\n{dmesg_output}\n")
-                self.logger.warning("-" * 40)
-                raise StrategyError(
-                    "Virtex did not boot successfully within timeout (device not found)"
-                )
-
-            # Device available, restart iiod so remote works
-            time.sleep(5)
-            self.logger.info("Restarting IIOD service to ensure remote access...")
-            self.shell.run("systemctl restart iiod.service")
-            time.sleep(3)
-
-            jesd_finished = False
-            self.logger.info("Waiting for JESD FSM to reach post_running_stage...")
-            data_mode_ready = False
-            fsm_links_up_delay = 200
-
-            # Import lazily: loading the strategy registry must not require a
-            # working host libiio shared library when SelMap is unused.
-            import iio
-
-            ctx = iio.Context(f"ip:{self.ssh.networkservice.address}")
-            if not ctx:
-                raise StrategyError("Failed to create IIO context for checking JESD link modes")
-            dev = ctx.find_device(self.iio_jesd_driver_name)
-            if not dev:
-                raise StrategyError(
-                    f"Failed to find IIO device {self.iio_jesd_driver_name} for checking JESD link modes"
-                )
-
-            # Check for JESD FSM state and link modes
-            for t in range(fsm_links_up_delay):
-                jesd204_fsm_state = dev.attrs[self.iio_jesd_link_mode_attr].value
-                self.logger.info(
-                    f"JESD FSM state: {jesd204_fsm_state} ({t + 1}/{fsm_links_up_delay})"
-                )
-                if "opt_post_running_stage" in jesd204_fsm_state or "link" in jesd204_fsm_state:
-                    jesd_finished = True
-                    data_mode_ready = True
-                    self.logger.info(
-                        "JESD FSM reached post_running_stage and links are in DATA mode"
-                    )
-                    break
-                time.sleep(1)
-
-            if not jesd_finished:
-                raise StrategyError("Virtex JESD did not finish successfully within timeout")
-            if not data_mode_ready:
-                raise StrategyError("Virtex JESD links are not in DATA mode")
-
-            # Restart IIOD
-            self.logger.info("Restarting IIOD service...")
-            self.shell.run("systemctl restart iiod.service")
-
-            self.shell.bypass_login = False
-            self.target.deactivate(self.shell)
-            self.logger.info("Virtex (secondary FPGA) booted successfully")
+            try:
+                self._wait_for_virtex_boot()
+            except Exception:
+                # Covers a missing device, unfinished JESD links and a serial
+                # timeout alike; if the DUT is hung the SSH attempt just times out.
+                self._save_dmesg("virtex_boot_failed")
+                raise
+            self._restore_kernel_console()
+            self._save_dmesg("booted_virtex")
 
         elif status == Status.shell:
             self.transition(Status.wait_for_virtex_boot)
