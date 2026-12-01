@@ -195,6 +195,24 @@ class BootSelMap(Strategy):
         self._saved_console_level = None
         self.logger.info(f"Kernel console level restored to {level}")
 
+    def _drain_serial(self, max_reads=256):
+        """Read whatever the DUT has printed on the serial console, without sending anything.
+
+        While commands go over SSH nothing else reads the serial port, so kernel
+        messages would never reach the console log. Reading them here records
+        them there and keeps stale output away from the serial shell's markers.
+        """
+        console = getattr(self.shell, "console", None)
+        if console is None:
+            return
+        try:
+            for _ in range(max_reads):
+                console.read(size=1, max_size=65536, timeout=0.0)
+        except Exception:
+            # labgrid raises TIMEOUT once the port is empty; anything else is
+            # not worth failing the boot over.
+            pass
+
     def _run_on_dut(self, cmd, timeout=None):
         """Run a command during the Virtex boot wait; return (combined output, exit code).
 
@@ -211,6 +229,7 @@ class BootSelMap(Strategy):
                 stdout, stderr, returncode = self.ssh.run(cmd, **kwargs)
             finally:
                 self.target.deactivate(self.ssh)
+                self._drain_serial()
         lines = []
         for part in (stdout, stderr):
             if isinstance(part, list):

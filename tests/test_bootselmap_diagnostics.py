@@ -189,3 +189,34 @@ def test_wait_for_virtex_boot_success_restores_console_level(tmp_path):
         _undecorated_transition()(s, Status.wait_for_virtex_boot, step=mock.MagicMock())
     commands = [c.args[0] for c in s.ssh.run.call_args_list]
     assert commands == ["dmesg --console-level 3", "dmesg --decode"]
+
+
+def test_ssh_polling_drains_the_serial_console():
+    s = _polling_strategy(console_loglevel=7)
+    s.shell.console.read.side_effect = [b"[ 55.5] ad9088 spi6.0: ...\r\n", TimeoutError("empty")]
+    s.ssh.run.side_effect = [([], [NOT_FOUND], 1), _StopPolling]
+    with (
+        mock.patch("adi_lg_plugins.strategies.bootselmap.time.sleep"),
+        pytest.raises(_StopPolling),
+    ):
+        s._wait_for_virtex_boot()
+    assert s.shell.console.read.call_count >= 2
+    assert s.shell.console.read.call_args.kwargs == {"size": 1, "max_size": 65536, "timeout": 0.0}
+
+
+def test_drain_serial_stops_after_max_reads():
+    s = _strategy()
+    s.shell.console.read.return_value = b"x"
+    s._drain_serial(max_reads=5)
+    assert s.shell.console.read.call_count == 5
+
+
+def test_serial_polling_does_not_drain():
+    s = _polling_strategy()
+    s.shell.run.side_effect = [([NOT_FOUND], [], 1), _StopPolling]
+    with (
+        mock.patch("adi_lg_plugins.strategies.bootselmap.time.sleep"),
+        pytest.raises(_StopPolling),
+    ):
+        s._wait_for_virtex_boot()
+    s.shell.console.read.assert_not_called()
