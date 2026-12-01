@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     netbox_ca_bundle: str | None = None  # CA file for a NetBox behind an internal CA
     netbox_cache_ttl_seconds: int = 60
 
+    recovery_upload_dir: str = "/data/recovery-uploads"
+    recovery_upload_max_bytes: int = 16 * 1024 * 1024 * 1024
+    recovery_release_cache_dir: str = "/data/kuiper-releases"
+
     model_config = {"env_prefix": "LG_"}
 
 

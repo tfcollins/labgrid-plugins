@@ -319,6 +319,74 @@ def test_recover_runs_strategy_transition(tmp_path, monkeypatch):
     assert calls == {"driver": "BootZynq7000JTAGRecovery", "state": "sd_flash_done"}
 
 
+def test_recover_release_resolves_to_sd_image(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    import adi_lg_plugins.tools.cli as cli_mod
+    from adi_lg_plugins.drivers import kuiperdldriver
+
+    cfg = tmp_path / "env.yaml"
+    cfg.write_text("targets: {}\n")
+    image = tmp_path / "release.img"
+    image.write_bytes(b"image")
+    calls = {}
+
+    class FakeRelease:
+        release_version = None
+
+    class FakeStrategy:
+        sd_image_path = None
+
+        def transition(self, state):
+            calls["state"] = state
+
+    class FakeTarget:
+        def __init__(self):
+            self.release = FakeRelease()
+            self.strategy = FakeStrategy()
+
+        def get_resource(self, name):
+            assert name == "KuiperRelease"
+            return self.release
+
+        def get_driver(self, name):
+            assert name == "BootZynq7000JTAGRecovery"
+            return self.strategy
+
+    target = FakeTarget()
+
+    class FakeEnv:
+        def __init__(self, _cfg):
+            pass
+
+        def get_target(self, _target):
+            return target
+
+    def fake_download(release, cache_path, *, logger):
+        calls["download"] = (release, cache_path, logger.name)
+        return str(image)
+
+    monkeypatch.setattr(cli_mod, "Environment", FakeEnv)
+    monkeypatch.setattr(kuiperdldriver, "download_release_image", fake_download)
+    result = CliRunner().invoke(
+        cli_mod.cli,
+        [
+            "recover",
+            "--config",
+            str(cfg),
+            "--release",
+            "2019_R1",
+            "--cache-path",
+            str(tmp_path / "cache"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls["download"][:2] == ("2019_R1", str(tmp_path / "cache"))
+    assert target.release.release_version == "2019_R1"
+    assert target.strategy.sd_image_path == str(image)
+    assert calls["state"] == "sd_flash_done"
+
+
 def test_list_hardware_help(runner):
     result = runner.invoke(cli, ["list-hardware", "--help"])
     assert result.exit_code == 0

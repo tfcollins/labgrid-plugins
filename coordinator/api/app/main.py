@@ -13,6 +13,7 @@ from .config import settings
 from .deployments.store import DeploymentStore
 from .grpc_client import CoordinatorClient
 from .recorder import Recorder
+from .recovery_upload_limit import RecoveryUploadLimitMiddleware
 from .routers import (
     auth,
     board_health,
@@ -218,6 +219,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(RecoveryUploadLimitMiddleware)
 
 app.include_router(health.router, prefix="/api")
 app.include_router(board_health.router, prefix="/api")
