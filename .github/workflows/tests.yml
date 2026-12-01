@@ -134,7 +134,14 @@ jobs:
           tests/test_choices.py \
           tests/test_answers.py \
           tests/test_config_gen.py \
-          tests/test_health_check_cli.py
+          tests/test_health_check_cli.py \
+          tests/test_runner_setup_auth.py \
+          tests/test_runner_setup_cli.py \
+          tests/test_runner_setup_deps.py \
+          tests/test_runner_setup_hardware.py \
+          tests/test_runner_setup_models.py \
+          tests/test_runner_setup_runner.py \
+          tests/test_runner_setup_service.py
 
   coordinator-api:
     # The coordinator FastAPI subproject has its own pyproject + test suite

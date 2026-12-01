@@ -214,6 +214,10 @@ def setup_runner_cmd(
     )
 
     if dry_run:
+        if runner_cfg.direct_env_file:
+            # Rich may truncate a long temporary path in its fitted panel. Keep an
+            # unambiguous full path in dry-run logs for copy/paste and automation.
+            click.echo(f"Direct environment YAML: {runner_cfg.direct_env_file}")
         console.print("[yellow]Dry-run complete: no changes were made to the system.[/yellow]")
         return
 
