@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from click.testing import CliRunner
 
+from adi_lg_plugins.hw_ci.schema import Place
+from adi_lg_plugins.tools import health_check_cli
 from adi_lg_plugins.tools.cli import cli
 from adi_lg_plugins.tools.health_check_cli import (
     EXIT_BUSY,
@@ -119,3 +121,90 @@ def test_health_check_not_found(mock_run, runner):
     result = runner.invoke(cli, ["health-check", "-p", "nonexistent"])
     assert result.exit_code == EXIT_NOT_FOUND
     assert "Error: Place 'nonexistent' not found" in result.output
+
+
+@pytest.mark.parametrize(
+    ("model", "devices", "expected_error"),
+    [
+        ("Analog Devices AD9081-FMC-EBZ-VPK180 Rev.A", [], "booted Analog Devices AD9081"),
+        (
+            "Analog Devices AD9084-FMCA-EBZ @Xilinx/vpk180",
+            ["axi-ad9084-rx-hpc"],
+            "axi-ad9084-tx-hpc",
+        ),
+        (
+            "Analog Devices AD9084-FMCA-EBZ @Xilinx/vpk180",
+            ["axi-ad9084-rx-hpc", "axi-ad9084-tx-hpc"],
+            None,
+        ),
+    ],
+)
+def test_preloaded_sd_verifies_the_booted_board(
+    monkeypatch, capsys, model, devices, expected_error
+):
+    place = Place("vpk180", "vpk180", "ad9084", "BootVPK180")
+    get_catalog = Mock(
+        return_value={
+            "boards": {
+                "ad9084": {
+                    "carriers": {
+                        "vpk180": {
+                            "health_check": {
+                                "boot_source": "preloaded-sd",
+                                "model_contains": "AD9084-FMCA-EBZ",
+                                "iio_devices": ["axi-ad9084-rx-hpc", "axi-ad9084-tx-hpc"],
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
+    monkeypatch.setattr(health_check_cli, "_get_json", get_catalog)
+    monkeypatch.setattr(health_check_cli, "list_live_places", lambda _: ([place], []))
+    monkeypatch.setattr(health_check_cli, "_is_place_acquired", lambda *_: False)
+    monkeypatch.setattr(health_check_cli, "_acquire_place", Mock())
+    release = Mock()
+    monkeypatch.setattr(health_check_cli, "_release_place", release)
+    monkeypatch.setattr(health_check_cli, "render_env_to", Mock())
+    monkeypatch.setattr(health_check_cli, "resolve_uri", lambda *_, **__: "ip:192.0.2.9")
+    verify_iio = Mock()
+    monkeypatch.setattr(health_check_cli, "verify_iio_context", verify_iio)
+    # Keep the coordinator env mutation isolated from other tests.
+    monkeypatch.setenv("LG_COORDINATOR", "coordinator:20408")
+    target = Mock()
+    monkeypatch.setattr(
+        "labgrid.Environment", Mock(return_value=Mock(get_target=Mock(return_value=target)))
+    )
+
+    def run_shell(cmd):
+        if "device-tree/model" in cmd:
+            return [model], [], 0
+        if cmd == "uname -a":
+            return ["Linux analog 6.12.77"], [], 0
+        if "/sys/bus/iio" in cmd:
+            return devices, [], 0
+        pytest.fail(f"Unexpected DUT command: {cmd}")
+
+    monkeypatch.setattr(health_check_cli, "get_dut_shell", lambda _: Mock(run=run_shell))
+    result = health_check_cli.run_health_check("vpk180", image="2023_R2_P1")
+
+    assert result.boot_source == "preloaded-sd"
+    assert result.image is None
+    assert result.boot_model == model
+    assert result.uname == "Linux analog 6.12.77"
+    assert "Booting existing SD image" in capsys.readouterr().err
+    target.get_resource.assert_not_called()
+    release.assert_called_once_with("coordinator:20408", "vpk180")
+    assert [call.args for call in target.get_driver.return_value.transition.call_args_list] == [
+        ("shell",),
+        ("powered_off",),
+    ]
+    if expected_error:
+        assert result.status == "failed"
+        assert expected_error in result.error_message
+        verify_iio.assert_not_called()
+    else:
+        assert result.status == "passed"
+        assert result.drivers == devices
+        verify_iio.assert_called_once()
