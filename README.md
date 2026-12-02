@@ -42,6 +42,29 @@ cd labgrid-plugins
 pip install -e ".[dev]"
 ```
 
+### Preflight local setup and configuration
+
+These commands are read-only: they never acquire a place, activate a driver, or transition hardware.
+They make the active Python environment and plugin import requirement explicit before an agent or CI
+job attempts a boot.
+
+```bash
+adi-lg doctor
+adi-lg doctor --json
+adi-lg validate-env target.yaml --target main  # static YAML/import/target checks
+adi-lg validate-env target.yaml --json
+# Uses the labgrid-client installed beside the active Python when available.
+adi-lg client -x "$LG_COORDINATOR" places
+```
+
+Every environment that refers to ADI components must contain the top-level import:
+
+```yaml
+imports: [adi_lg_plugins]
+targets:
+  main: {}
+```
+
 ### Control a VeSync Outlet
 
 ```yaml
