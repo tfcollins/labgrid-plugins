@@ -40,6 +40,8 @@ def _strategy(tmp_path, *, kernel=True, devicetree=True, initial_status=Status.u
     s.target_dut_folder = "/boot/ci"
     s.selmap_boot_script_name = "selmap_dtbo.sh"
     s.selmap_timeout = 120
+    s.console_loglevel = None
+    s.dmesg_log_dir = None
     s.boot_log = ""
     s._copied_pre_boot_files = False
     s._copied_post_boot_files = False
