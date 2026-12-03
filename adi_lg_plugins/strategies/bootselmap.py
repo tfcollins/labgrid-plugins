@@ -153,7 +153,7 @@ class BootSelMap(Strategy):
         timeout = _stage_timeout or float(
             os.environ.get("LG_SM_STAGE_TIMEOUT", getattr(self, "stage_timeout", 180))
         )
-        self.logger.info("BootSelMap stage %s started (timeout %gs)", name, timeout)
+        self.logger.info("BootSelMap stage %s started", name)
         with stage_deadline(name, timeout):
             result = operation(*args, **kwargs)
         self.logger.info("BootSelMap stage %s finished", name)

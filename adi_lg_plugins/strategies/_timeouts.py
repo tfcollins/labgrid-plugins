@@ -15,7 +15,10 @@ def stage_deadline(name, seconds):
     if seconds <= 0:
         raise ValueError("Stage timeout must be positive")
     if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "SIGALRM"):
-        raise StrategyError("Boot stage deadlines require the POSIX main thread")
+        # MCP invokes the strategy in a worker thread. Keep driver I/O synchronous
+        # there and let the driver's own timeouts govern it.
+        yield
+        return
     previous_handler = signal.getsignal(signal.SIGALRM)
     previous_delay, previous_interval = signal.getitimer(signal.ITIMER_REAL)
     started = time.monotonic()

@@ -640,13 +640,14 @@ BootSelMap - Strategy to boot SelMap based dual FPGA design.
        For example, ``[systemctl stop iiod]``.
    * - ``stage_timeout``
      - ``180``
-     - Maximum seconds for a power/console/SSH activation, transfer, or command.
-       ``LG_SM_STAGE_TIMEOUT`` overrides this value in CI. A timeout names the blocked
-       operation and dumps its Python stack. Enforcement requires the POSIX main thread.
+     - Maximum seconds for power/console/SSH activation, transfer, or command on the
+       POSIX main thread. ``LG_SM_STAGE_TIMEOUT`` overrides this value in CI. The deadline names
+       the blocked operation and dumps a Python stack. In MCP worker threads, operations
+       run synchronously and use any timeouts provided by their drivers.
    * - ``selmap_timeout``
      - ``120``
-     - Maximum seconds for the SelectMAP programming command, enforced by both the
-       SSH driver and the stage deadline.
+     - Maximum seconds for the SelectMAP programming command. The SSH driver enforces this
+       in CLI and MCP runs. The stage deadline also applies on the POSIX main thread.
 
 **Bindings**
 

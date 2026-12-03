@@ -6,6 +6,7 @@ this run's own pre_load_commands / SelMap boot would proceed against whatever
 was already running, not what was just staged.
 """
 
+import asyncio
 import logging
 import threading
 from types import SimpleNamespace
@@ -162,15 +163,30 @@ def test_update_zynq_boot_files_reboots_only_once(tmp_path):
     assert s.status == Status.update_zynq_boot_files
 
 
+@pytest.mark.asyncio
+async def test_powered_off_transition_from_mcp_worker_thread(tmp_path):
+    s = _strategy(tmp_path)
+
+    await asyncio.to_thread(s.transition, Status.powered_off)
+
+    s.power.off.assert_called_once()
+    assert s.status == Status.powered_off
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("worker_thread", [False, True])
 @pytest.mark.parametrize("script", ["selmap_dtbo.sh", "selmap_vu11p.sh"])
-def test_trigger_selmap_boot_runs_configured_script(tmp_path, script):
+async def test_trigger_selmap_boot_runs_configured_script(tmp_path, script, worker_thread):
     """trigger_selmap_boot must run ``selmap_boot_script_name``, not a hard-coded name."""
     s = _strategy(tmp_path, initial_status=Status.update_virtex_boot_files)
     s.selmap_boot_script_name = script
     s.local_bitstream_filename = str(tmp_path / "vu11p.bin")
     s.local_overlay_filename = str(tmp_path / "vu11p.dtbo")
 
-    s.transition(Status.trigger_selmap_boot)
+    if worker_thread:
+        await asyncio.to_thread(s.transition, Status.trigger_selmap_boot)
+    else:
+        s.transition(Status.trigger_selmap_boot)
 
     s.ssh.run.assert_called_with(
         f"cd /boot/ci && ./{script} -d vu11p.dtbo -b vu11p.bin", timeout=s.selmap_timeout
