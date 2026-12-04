@@ -1,4 +1,4 @@
-# VPK180 + AD9081-FMC on lablp (place `vpk180`), booted by BootVPK180.
+# VPK180 + AD9084 on lablp (place `vpk180`; AD9081-FMC until 2026-11-30), booted by BootVPK180.
 #
 # SC-reset-only: there is deliberately no power driver. The board stays
 # powered; the Zynq system controller restarts the Versal with sc_app, and
@@ -23,7 +23,7 @@ targets:
       RemotePlace:
         name: vpk180
     features:
-      - ad9081
+      - ad9084
       - vpk180
     # Named drivers need labgrid's list form (`- Class: {name: ...}`); two
     # consoles of the same class must each bind their port explicitly.
