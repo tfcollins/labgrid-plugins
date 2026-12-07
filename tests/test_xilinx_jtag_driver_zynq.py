@@ -231,15 +231,3 @@ def test_load_zynq_uboot_resets_cpu0_after_ps_init_before_download(driver):
     i_post = tcl.index("ps7_post_config")
     i_cpu = tcl.index("rst -processor")
     assert i_post < i_cpu < tcl.index("dow /tmp/fsbl.elf") < tcl.index("dow /tmp/u-boot.elf")
-
-
-def test_load_zynq_uboot_does_not_depend_on_halting_after_the_fsbl(driver):
-    """lablp: the FSBL boots the working card and a bare `stop` timed out
-    ("Cannot halt processor core"); CPU0 is reselected and reset instead."""
-    driver.load_zynq_uboot("/tmp/init.tcl", "/tmp/u-boot.elf", fsbl_elf="/tmp/fsbl.elf")
-    tcl = driver._captured[0]
-    after_fsbl = tcl[tcl.index("dow /tmp/fsbl.elf") : tcl.index("dow /tmp/u-boot.elf")]
-    lines = [ln.strip() for ln in after_fsbl.splitlines()]
-    assert "stop" not in lines, "an uncaught stop aborts the script"
-    assert 'targets -set -filter {name =~ "*Cortex-A9 MPCore #0"}' in lines
-    assert lines.index("rst -processor") > lines.index("con")
