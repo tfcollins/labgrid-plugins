@@ -524,7 +524,14 @@ class XilinxJTAGDriver(RemoteExecMixin, Driver, BootstrapProtocol):
             optional_lines.append(f"dow {_tcl_quote_path(fsbl_elf)}")
             optional_lines.append("con")
             optional_lines.append("after 2000")
-            optional_lines.append("stop")
+            # With a working SD card the FSBL does not stop at a fallback loop:
+            # it loads the card's bitstream (renumbering xsdb's targets) and hands
+            # off, and a bare `stop` then times out ("Cannot halt processor core").
+            # Select CPU0 again and reset it instead of relying on the halt.
+            optional_lines.append(f'targets -set -filter {{name =~ "{a9_target_name}"}}')
+            optional_lines.append("catch {stop}")
+            optional_lines.append("rst -processor")
+            optional_lines.append("catch {stop}")
         optional_lines.append(f"dow {_tcl_quote_path(uboot_elf)}")
         optional_lines.append("con")
 
