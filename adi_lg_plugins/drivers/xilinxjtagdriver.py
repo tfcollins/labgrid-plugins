@@ -485,9 +485,12 @@ class XilinxJTAGDriver(RemoteExecMixin, Driver, BootstrapProtocol):
         """JTAG-bootstrap U-Boot on a Zynq-7000 device.
 
         The board can be in any boot state — xsdb will ``rst -system`` first
-        to clear residual DDR/PS state before sourcing the board-specific
-        ``ps7_init.tcl``. Used for SD-card recovery when BootROM cannot load
-        FSBL from a corrupted card.
+        to clear residual DDR/PS state, halt the core (the BootROM may already
+        have booted a working SD card) and force physical memory accesses
+        before sourcing the board-specific ``ps7_init.tcl``, then reset CPU0
+        before the download. Used for SD-card recovery when BootROM cannot
+        load FSBL from a corrupted card, and for JTAG boot on boards whose
+        card is fine.
 
         The ``a9_target_name`` filter is used instead of an integer target
         index because Zynq-7000 xsdb target ordering shifts when the PL is
@@ -500,13 +503,23 @@ class XilinxJTAGDriver(RemoteExecMixin, Driver, BootstrapProtocol):
         fsbl_elf = self._stage_optional_payload(fsbl_elf)
         self.logger.info(f"JTAG-bootstrapping Zynq-7000 U-Boot from {uboot_elf}")
 
-        optional_lines = []
+        # ``rst -system`` re-runs the BootROM. On a board whose boot-mode pins
+        # select a working SD card, the card's FSBL/U-Boot/Linux is already
+        # running two seconds later with the MMU on, and ps7_init's register
+        # writes then fail ("MMU section translation fault" at 0xF8007080).
+        # Halt the core, let the debugger write physical addresses whatever
+        # the MMU says, and after PS init put CPU0 back in its reset state
+        # (MMU and caches off) before anything is downloaded. Harmless on a
+        # JTAG-mode board or an unreadable card, where the BootROM is idle.
+        optional_lines = ["catch {stop}", "configparams force-mem-accesses 1"]
         if bitstream_path:
             optional_lines.append(f"fpga -f {_tcl_quote_path(bitstream_path)}")
             optional_lines.append("after 2000")
         optional_lines.append(f"source {_tcl_quote_path(ps7_init_tcl)}")
         optional_lines.append("ps7_init")
         optional_lines.append("ps7_post_config")
+        optional_lines.append("rst -processor")
+        optional_lines.append("catch {stop}")
         if fsbl_elf:
             optional_lines.append(f"dow {_tcl_quote_path(fsbl_elf)}")
             optional_lines.append("con")
