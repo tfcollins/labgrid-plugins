@@ -80,15 +80,16 @@ Choose your path
       +++
       **CI onboarding →**
 
-   .. grid-item-card:: Bring a lab online
-      :link: user-guide/onboarding-a-lab-host
+   .. grid-item-card:: Add an exporter and DUT
+      :link: user-guide/add-an-exporter-and-dut
       :link-type: doc
       :class-card: homepage-card homepage-card--cyan
 
-      Set up coordinators, exporters, places, and resource-safe runners.
+      Connect a new board to an existing coordinator and verify the serial console.
 
       +++
-      **Lab-host onboarding →**
+
+      **Exporter quickstart →**
 
    .. grid-item-card:: Extend the platform
       :link: developer-guide/index
