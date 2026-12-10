@@ -29,6 +29,12 @@
 
          Explore the architecture
 
+      .. button-ref:: user-guide/add-an-exporter-and-dut
+         :color: secondary
+         :expand:
+
+         Add an exporter and DUT
+
    .. container:: homepage-proof
 
       **16 drivers** · **14 strategies** · **Exporter-aware execution** · **Hardware CI**
@@ -80,16 +86,15 @@ Choose your path
       +++
       **CI onboarding →**
 
-   .. grid-item-card:: Add an exporter and DUT
-      :link: user-guide/add-an-exporter-and-dut
+   .. grid-item-card:: Bring a lab online
+      :link: user-guide/onboarding-a-lab-host
       :link-type: doc
       :class-card: homepage-card homepage-card--cyan
 
-      Connect a new board to an existing coordinator and verify the serial console.
+      Set up coordinators, exporters, places, and resource-safe runners.
 
       +++
-
-      **Exporter quickstart →**
+      **Lab-host onboarding →**
 
    .. grid-item-card:: Extend the platform
       :link: developer-guide/index
