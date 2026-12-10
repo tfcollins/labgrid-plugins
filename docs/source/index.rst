@@ -29,6 +29,12 @@
 
          Explore the architecture
 
+      .. button-ref:: user-guide/add-an-exporter-and-dut
+         :color: secondary
+         :expand:
+
+         Add an exporter and DUT
+
    .. container:: homepage-proof
 
       **16 drivers** · **14 strategies** · **Exporter-aware execution** · **Hardware CI**

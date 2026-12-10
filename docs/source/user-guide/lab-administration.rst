@@ -7,6 +7,12 @@ Guides for lab administrators to deploy physical lab hosts, configure exporters,
    :gutter: 3
    :class-container: sd-mb-4
 
+   .. grid-item-card:: Add an Exporter and DUT
+      :link: add-an-exporter-and-dut
+      :link-type: doc
+
+      Connect a board to an existing coordinator and verify its serial console.
+
    .. grid-item-card:: Onboarding a Lab Host
       :link: onboarding-a-lab-host
       :link-type: doc
@@ -47,6 +53,7 @@ Guides for lab administrators to deploy physical lab hosts, configure exporters,
    :maxdepth: 2
    :hidden:
 
+   add-an-exporter-and-dut
    onboarding-a-lab-host
    netbox-onboarding
    coordinator
