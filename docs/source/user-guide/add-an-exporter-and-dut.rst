@@ -72,10 +72,21 @@ Use the exact exporter name and case-sensitive group name shown by
 4. Verify and release it
 ------------------------
 
+On the client, check for a serial console helper **before acquiring the place**:
+
+.. code-block:: bash
+
+   command -v microcom || command -v telnet
+
+If neither command is found, install one before continuing. Labgrid prefers
+``microcom`` and falls back to ``telnet``.
+
 With the DUT powered and running, acquire the place and open the console. Look
-for readable boot output or a login prompt. A running board may need an Enter
-keypress to show its prompt. Use ``Ctrl-]`` to exit, then release the place so
-someone else can use it.
+for readable boot output or a login prompt. A running board may need Enter to
+show its prompt. The command printed by ``labgrid-client`` identifies the helper:
+use ``Ctrl-backslash`` by default in microcom, or ``Ctrl-]`` in telnet, then type
+``quit`` at the helper's prompt. If acquisition succeeded, run ``release`` even
+if the console failed to open, so someone else can use the place.
 
 .. code-block:: bash
 
