@@ -5,6 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=300
+NoNewPrivileges=yes
+ProtectSystem=full
 EnvironmentFile=/etc/labgrid/agent.env
 # User= is the account that owns the exporter configs (it only reads them).
 User=labgrid

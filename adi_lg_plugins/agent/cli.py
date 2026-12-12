@@ -26,6 +26,13 @@ def once(dry_run: bool):
     except NetBoxUnavailable as e:
         click.echo(f"NetBox unavailable: {e}")
         raise SystemExit(1) from e
+    except (ValueError, RuntimeError, OSError) as e:
+        # bad token, probe failure, unreadable configs: a line, never a traceback
+        # (str(e) of a token error never holds the token; keep it short regardless)
+        click.echo(
+            f"{type(e).__name__}: {str(e).splitlines()[0][:150] if str(e) else ''}".rstrip(": ")
+        )
+        raise SystemExit(1) from e
     except NetBoxError as e:
         click.echo(f"NetBox refused the request: {e}")
         raise SystemExit(1) from e

@@ -155,8 +155,10 @@ def run_once(cfg: AgentConfig, *, dry_run: bool = False) -> dict:
     deployed = find_deployed(cfg.root, hostname=cfg.host)
 
     places = _coordinator_read("places", coordinator.list_places, cfg.coordinator)
-    resources = _coordinator_read("resources", coordinator.list_resources, cfg.coordinator)
-    catalog = _coordinator_read("catalog", coordinator.get_catalog, cfg.coordinator)
+    resources = catalog = None
+    if places is not None:  # the coordinator is down otherwise: don't wait on it twice more
+        resources = _coordinator_read("resources", coordinator.list_resources, cfg.coordinator)
+        catalog = _coordinator_read("catalog", coordinator.get_catalog, cfg.coordinator)
     if places is None:
         log.warning("no places from the coordinator: boards come from NetBox's board list only")
 

@@ -13,7 +13,7 @@ REDACTED = "<redacted>"
 def redact(value: Any) -> Any:
     """Copy of ``value`` with secret-keyed mapping values replaced by ``"<redacted>"``.
 
-    Recurses into dicts and lists; never mutates the input. A secret-keyed value is
+    Recurses into dicts, lists and tuples (returned as lists); never mutates the input. A secret-keyed value is
     redacted even when it is an ``{{ env["X"] }}`` placeholder.
     """
     if isinstance(value, dict):
@@ -21,6 +21,6 @@ def redact(value: Any) -> Any:
             k: REDACTED if isinstance(k, str) and SECRET_KEY.search(k) else redact(v)
             for k, v in value.items()
         }
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [redact(v) for v in value]
     return value

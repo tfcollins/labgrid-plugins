@@ -84,6 +84,7 @@ def _boards(report):
 
 
 def test_run_once_builds_golden_shape(env):
+    env.specs = {"tlab": SPEC}  # vpk180 has no NetBox device: a missing-device proposal
     report = cycle.run_once(_cfg())
     golden = json.loads(GOLDEN.read_text())
     assert list(report) == list(golden)
@@ -93,7 +94,7 @@ def test_run_once_builds_golden_shape(env):
     assert set(report["configs"][0]) == set(golden["configs"][0]) == {"path", "exporter", "groups"}
     assert set(report["checks"][0]) == set(golden["checks"][0])
     assert set(report["checks"][0]["items"][0]) == set(golden["checks"][0]["items"][0])
-    assert {p["kind"] for p in report["proposals"]} >= set()
+    assert report["proposals"]
     for p in report["proposals"]:
         assert set(p) == set(golden["proposals"][0])
     assert _boards(report) == ["tlab", "vpk180"]  # the place on another exporter is not ours
@@ -314,3 +315,66 @@ def test_golden_report_identical_to_netbox_dut():
         Path(os.environ["NETBOX_DUT_REPO"]).expanduser() / "tests/contract/agent_report_v1.json"
     )
     assert GOLDEN.read_bytes() == theirs.read_bytes()
+
+
+def test_cli_bad_token_one_line_no_token(monkeypatch):
+    cfg = _cfg()
+    cfg.netbox_token = "Token with spaces SECRETVALUE"
+    monkeypatch.setattr(agent_cli.AgentConfig, "from_env", classmethod(lambda cls: cfg))
+    result = CliRunner().invoke(agent_cli.agent_group, ["once"])
+    assert result.exit_code == 1
+    assert len(result.output.strip().splitlines()) == 1
+    assert "SECRETVALUE" not in result.output
+    assert "ValueError" in result.output
+
+
+def test_cli_probe_failure_one_line(env, monkeypatch):
+    def boom(root=""):
+        raise RuntimeError("the probe failed: no python3")
+
+    monkeypatch.setattr(cycle, "discover_local", boom)
+    monkeypatch.setattr(agent_cli.AgentConfig, "from_env", classmethod(lambda cls: _cfg()))
+    result = CliRunner().invoke(agent_cli.agent_group, ["once"])
+    assert result.exit_code == 1
+    assert result.output.strip().startswith("RuntimeError")
+    assert len(result.output.strip().splitlines()) == 1
+
+
+def test_places_failure_skips_other_coordinator_reads(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        cycle.coordinator, "list_places", lambda api: (_ for _ in ()).throw(OSError("down"))
+    )
+    monkeypatch.setattr(cycle.coordinator, "list_resources", lambda api: calls.append("r") or [])
+    monkeypatch.setattr(cycle.coordinator, "get_catalog", lambda api: calls.append("c") or {})
+    cycle.run_once(_cfg(), dry_run=True)
+    assert calls == []
+
+
+def test_redact_recurses_into_tuples():
+    from adi_lg_plugins.agent.redact import redact
+
+    assert redact({"a": ({"password": "x"}, "y")}) == {"a": [{"password": "<redacted>"}, "y"]}
+
+
+def test_client_refuses_foreign_next_link(monkeypatch):
+    page = {"results": [], "next": "http://evil.example/p2"}
+    monkeypatch.setattr(
+        clients.urllib.request, "urlopen", lambda req, timeout=None, context=None: _Resp(page)
+    )
+    with pytest.raises(NetBoxError):
+        clients.NetBoxAgentClient("http://nb", "t").setups()
+
+
+def test_client_report_empty_body_is_success(monkeypatch):
+    class Empty(_Resp):
+        def __init__(self):
+            self.body = b""
+
+        def read(self, *a):
+            return b""
+
+    monkeypatch.setattr(
+        clients.urllib.request, "urlopen", lambda req, timeout=None, context=None: Empty()
+    )
+    assert clients.NetBoxAgentClient("http://nb", "t").report({}) == {}

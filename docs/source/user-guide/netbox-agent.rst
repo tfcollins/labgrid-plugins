@@ -42,7 +42,8 @@ On the exporter host, with labgrid-plugins installed in a virtualenv:
 
 1. Copy ``exporter_configs/agent/agent.env.example`` to ``/etc/labgrid/agent.env`` (mode 0600)
    and fill in ``NETBOX_URL``, ``NETBOX_TOKEN`` and ``LG_COORDINATOR``. Set
-   ``AGENT_HOST_DEVICE`` if the host's NetBox device name differs from its short hostname.
+   ``AGENT_HOST_DEVICE`` (default ``AGENT_HOST``, which defaults to the short hostname) to the
+   host's NetBox device name: it must match that name for NetBox's Hosts page to link the host.
 2. Copy ``adi-lg-agent.service`` and ``adi-lg-agent.timer`` to ``/etc/systemd/system``. Set
    ``User=`` to the account that owns the exporter configs and ``ExecStart=`` to
    ``<venv>/bin/adi-lg agent once``.

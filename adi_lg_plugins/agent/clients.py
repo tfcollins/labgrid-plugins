@@ -51,7 +51,7 @@ class NetBoxAgentClient:
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout, context=self._context) as r:  # noqa: S310
-                return json.load(r)
+                raw = r.read()
         except urllib.error.HTTPError as e:
             if e.code >= 500:
                 raise NetBoxUnavailable(f"NetBox answered {e.code}") from e
@@ -60,6 +60,16 @@ class NetBoxAgentClient:
         except (OSError, ValueError) as e:  # URLError, timeouts, refused, bad JSON
             reason = getattr(e, "reason", e)
             raise NetBoxUnavailable(f"cannot reach NetBox: {reason}") from e
+        try:
+            return json.loads(raw) if raw else {}
+        except ValueError:
+            if body is not None:  # a 2xx POST with a non-JSON body still went through
+                return {}
+            raise NetBoxUnavailable("NetBox sent a response that is not JSON") from None
+
+    def _same_origin(self, url: str) -> bool:
+        a, b = urllib.parse.urlsplit(url), urllib.parse.urlsplit(self.base)
+        return (a.scheme, a.netloc) == (b.scheme, b.netloc)
 
     def _all(self, url: str) -> list[dict]:
         out: list[dict] = []
@@ -67,6 +77,8 @@ class NetBoxAgentClient:
             page = self._request(url)
             out += page["results"]
             url = page.get("next")
+            if url and not self._same_origin(url):
+                raise NetBoxError(0, "refusing to follow a pagination link to another host")
         return out
 
     def spec(self, name: str) -> dict | None:
