@@ -95,8 +95,10 @@ def test_error_carries_no_secret(tmp_path):
     root = _tree(tmp_path, "", "g:\n  R:\n    password: ab: hunter2\n")
     (tmp_path / "etc/labgrid/j.yaml").write_text("g:\n  R:\n    x: {{ hunter2 | nosuchfilter }}\n")
     (tmp_path / "etc/labgrid/k.yaml").write_text("g:\n  R:\n    x: {% if hunter2 %}\n")
+    (tmp_path / "etc/labgrid/a.yaml").write_text("g:\n  R:\n    password: *hunter2\n")
+    (tmp_path / "etc/labgrid/t.yaml").write_text("g:\n  R:\n    password: !hunter2 x\n")
     got = find_deployed(root, hostname="h")
-    assert len(got) == 3
+    assert len(got) == 5
     assert all(d.error for d in got)
     assert "hunter2" not in repr(got)
 

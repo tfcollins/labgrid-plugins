@@ -68,19 +68,13 @@ def _unit_configs(root: str, hostname: str) -> dict[str, str]:
 
 
 def _safe_error(e: Exception) -> str:
-    """Describe a failure without quoting config text, which may hold secrets."""
+    """Type name and position only: any message text may quote config secrets."""
     kind = type(e).__name__
-    if isinstance(e, yaml.YAMLError):
-        mark = getattr(e, "problem_mark", None)
-        problem = getattr(e, "problem", None)
-        out = kind
-        if problem:
-            out += f": {problem}"
-        if mark is not None:
-            out += f" (line {mark.line + 1}, column {mark.column + 1})"
-        return out
+    mark = getattr(e, "problem_mark", None)
+    if mark is not None:
+        return f"{kind} at line {mark.line + 1}, column {mark.column + 1}"
     lineno = getattr(e, "lineno", None)
-    return f"{kind} (line {lineno})" if lineno else kind
+    return f"{kind} at line {lineno}" if lineno else kind
 
 
 def _load(root: str, path: str) -> tuple[dict[str, dict], str | None]:
