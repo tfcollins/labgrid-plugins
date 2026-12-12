@@ -81,3 +81,47 @@ def test_redact_does_not_mutate_and_recurses():
 def test_deployed_config_is_frozen():
     with pytest.raises(AttributeError):
         DeployedConfig("/p", None, {}).path = "x"
+
+
+def _tree(tmp_path, unit_text, config="g:\n  R: {}\n", cfg_name="e.yaml"):
+    (tmp_path / "etc/labgrid").mkdir(parents=True)
+    (tmp_path / "etc/systemd/system").mkdir(parents=True)
+    (tmp_path / "etc/labgrid" / cfg_name).write_text(config)
+    (tmp_path / "etc/systemd/system/labgrid-exporter.service").write_text(unit_text)
+    return str(tmp_path)
+
+
+def test_error_carries_no_secret(tmp_path):
+    root = _tree(tmp_path, "", "g:\n  R:\n    password: ab: hunter2\n")
+    (tmp_path / "etc/labgrid/j.yaml").write_text("g:\n  R:\n    x: {{ hunter2 | nosuchfilter }}\n")
+    (tmp_path / "etc/labgrid/k.yaml").write_text("g:\n  R:\n    x: {% if hunter2 %}\n")
+    got = find_deployed(root, hostname="h")
+    assert len(got) == 3
+    assert all(d.error for d in got)
+    assert "hunter2" not in repr(got)
+
+
+def test_sandbox_blocks_traversal(tmp_path):
+    marker = tmp_path / "pwned"
+    cfg = "g:\n  R:\n    x: \"{{ ''.__class__.__mro__[1].__subclasses__() }}\"\n"
+    cfg += f"    y: \"{{{{ cycler.__init__.__globals__.os.system('touch {marker}') }}}}\"\n"
+    root = _tree(tmp_path, "", cfg)
+    (d,) = find_deployed(root, hostname="h")
+    assert d.error and d.groups == {}
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "unit,name",
+    [
+        ("ExecStart=/bin/labgrid-exporter --name=xx /etc/labgrid/e.yaml", "xx"),
+        ("ExecStart=/bin/labgrid-exporter --name xx /etc/labgrid/e.yaml", "xx"),
+        ('ExecStart=/bin/sh -c "labgrid-exporter -n xx /etc/labgrid/e.yaml"', "xx"),
+        ("ExecStart=/bin/labgrid-exporter --config=/etc/labgrid/e.yaml", "h"),
+        ("ExecStart=/bin/labgrid-exporter -n xx\nEnvironment=C=/etc/labgrid/e.yaml", "xx"),
+    ],
+)
+def test_unit_forms(tmp_path, unit, name):
+    root = _tree(tmp_path, "[Service]\n" + unit + "\n")
+    (d,) = find_deployed(root, hostname="h")
+    assert (d.path, d.exporter) == ("/etc/labgrid/e.yaml", name)

@@ -15,12 +15,12 @@ from __future__ import annotations
 import glob
 import os
 import re
-import shlex
 import socket
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 
 import jinja2
+import jinja2.sandbox
 import yaml
 
 from adi_lg_plugins.agent.redact import redact
@@ -43,31 +43,9 @@ def _read(path: str) -> str:
         return ""
 
 
-def _exec_start(text: str) -> list[str]:
-    """Argument lists of the unit's ExecStart lines that run labgrid-exporter."""
-    out = []
-    # join backslash continuations
-    for line in re.sub(r"\\\r?\n", " ", text).splitlines():
-        line = line.strip()
-        if not line.startswith("ExecStart="):
-            continue
-        cmd = line.split("=", 1)[1].lstrip("-@+!: ")
-        try:
-            argv = shlex.split(cmd)
-        except ValueError:
-            argv = cmd.split()
-        if any("labgrid-exporter" in a for a in argv[:1]) or "labgrid-exporter" in cmd:
-            out.append(argv)
-    return out
-
-
-def _exporter_name(argv: list[str], default: str) -> str:
-    for i, a in enumerate(argv):
-        if a in ("-n", "--name") and i + 1 < len(argv):
-            return argv[i + 1]
-        if a.startswith("--name="):
-            return a.split("=", 1)[1]
-    return default
+# Same pattern as discover.PROBE: any .yaml path anywhere in a unit that runs labgrid-exporter.
+_YAML_PATH = re.compile(r"/[^\s'\"]+\.ya?ml")
+_NAME = re.compile(r"""(?:^|\s)(?:-n|--name)(?:=|\s+)['"]?([^\s'"]+)""")
 
 
 def _unit_configs(root: str, hostname: str) -> dict[str, str]:
@@ -82,18 +60,34 @@ def _unit_configs(root: str, hostname: str) -> dict[str, str]:
             continue
         if "/.config/systemd/user/" in unit_path:
             text = text.replace("%h", unit_path.split("/.config/")[0])
-        for argv in _exec_start(text):
-            yamls = [a for a in argv if re.fullmatch(r"/[^\s'\"]+\.ya?ml", a)]
-            if yamls:  # the config is the last positional .yaml argument
-                named.setdefault(yamls[-1], _exporter_name(argv, hostname))
+        m = _NAME.search(text)
+        name = m.group(1) if m else hostname
+        for path in _YAML_PATH.findall(text):
+            named.setdefault(path, name)
     return named
+
+
+def _safe_error(e: Exception) -> str:
+    """Describe a failure without quoting config text, which may hold secrets."""
+    kind = type(e).__name__
+    if isinstance(e, yaml.YAMLError):
+        mark = getattr(e, "problem_mark", None)
+        problem = getattr(e, "problem", None)
+        out = kind
+        if problem:
+            out += f": {problem}"
+        if mark is not None:
+            out += f" (line {mark.line + 1}, column {mark.column + 1})"
+        return out
+    lineno = getattr(e, "lineno", None)
+    return f"{kind} (line {lineno})" if lineno else kind
 
 
 def _load(root: str, path: str) -> tuple[dict[str, dict], str | None]:
     host_path = root + path
     try:
         # Same rendering as labgrid's ResourceConfig.
-        env = jinja2.Environment(
+        env = jinja2.sandbox.SandboxedEnvironment(
             loader=jinja2.FileSystemLoader(os.path.dirname(host_path)),
             line_statement_prefix="#",
             line_comment_prefix="##",
@@ -101,7 +95,7 @@ def _load(root: str, path: str) -> tuple[dict[str, dict], str | None]:
         rendered = env.get_template(os.path.basename(host_path)).render(env=_ExporterEnv())
         data = yaml.safe_load(rendered)
     except Exception as e:  # noqa: BLE001 - one bad config must not stop the rest
-        return {}, f"{type(e).__name__}: {e}"
+        return {}, _safe_error(e)
     if data is None:
         return {}, None
     if not isinstance(data, dict):
