@@ -326,3 +326,27 @@ def set_place_tags(
 ) -> None:
     """PUT /api/places/{name}/tags."""
     _write_json(api, f"/places/{name}/tags", "PUT", cookie, {"tags": tags}, timeout=timeout)
+
+
+def _get_json(api: str, path: str, timeout: float):
+    url = f"{_api_url(api)}{path}"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:  # noqa: S310
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"GET {url} failed: {e.code}") from e
+
+
+def list_places(api: str, *, timeout: float = 15.0) -> list[dict]:
+    """GET /api/places (open): every place with its matches and tags."""
+    return _get_json(api, "/api/places", timeout)
+
+
+def list_resources(api: str, *, timeout: float = 15.0) -> list[dict]:
+    """GET /api/resources (open): every resource the exporters have registered."""
+    return _get_json(api, "/api/resources", timeout)
+
+
+def get_catalog(api: str, *, timeout: float = 15.0) -> dict:
+    """GET /api/catalog (open): the boards and carriers the coordinator knows."""
+    return _get_json(api, "/api/catalog", timeout)

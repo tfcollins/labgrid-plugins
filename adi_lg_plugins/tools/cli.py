@@ -9,6 +9,7 @@ from labgrid import Environment
 from rich.console import Console
 from rich.logging import RichHandler
 
+from adi_lg_plugins.agent.cli import agent_group
 from adi_lg_plugins.hw_ci.coordinator import (
     list_live_places,
     resolve_coordinator,
@@ -50,6 +51,7 @@ cli.add_command(client_cmd)
 cli.add_command(setup_runner_cmd, name="setup-runner")
 cli.add_command(setup_runner_cmd, name="runner-setup")
 cli.add_command(netbox_group)
+cli.add_command(agent_group)
 
 
 @cli.command()

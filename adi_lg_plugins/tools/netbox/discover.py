@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import subprocess
 from dataclasses import dataclass, replace
 
 # argv[1] is prefixed to every path it reads: tests point it at a fake tree.
@@ -313,3 +314,20 @@ def discover_host(ssh_host: str, *, root: str = "") -> HostHardware:
         raise RuntimeError(stderr[-1] if stderr else f"the probe exited with status {status}")
     # A login script may print a banner first; the report is the last line.
     return parse(stdout[-1] if stdout else "")
+
+
+def discover_local(root: str = "") -> HostHardware:
+    """What :data:`PROBE` finds on this host. Read-only, like the probe itself.
+
+    Raises RuntimeError, with the reason, if the probe can't run or fails.
+    """
+    command = ["python3", "-c", PROBE] + ([root] if root else [])
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise RuntimeError(f"could not run the probe: {type(e).__name__}") from e
+    if done.returncode != 0:
+        tail = done.stderr.strip().splitlines()[-1:] or [f"exit status {done.returncode}"]
+        raise RuntimeError(f"the probe failed: {tail[0]}")
+    lines = done.stdout.strip().splitlines()
+    return parse(lines[-1] if lines else "")
