@@ -1,0 +1,299 @@
+"""Proposed NetBox changes: what the host runs that NetBox does not yet say.
+
+Pure: takes the NetBox board spec, the deployed exporter config and the coordinator
+place, returns proposals. A person reviews them in NetBox, which applies the ops only
+while each op's ``before`` still matches the live value. Nothing here writes anywhere.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from adi_lg_plugins.agent.deployed import DeployedConfig
+from adi_lg_plugins.agent.redact import SECRET_KEY, redact
+from adi_lg_plugins.tools.netbox.discover import HostHardware
+from adi_lg_plugins.tools.netbox.provision import template_resources
+
+# Tags computed from NetBox facts. Twin of netbox-dut netbox_dut/spec.py COMPUTED_TAGS; keep in step.
+COMPUTED_TAGS = ("boot-strategy", "carrier", "daughter-board", "runner", "board-location")
+_NOT_EXTRA_TAGS = {*COMPUTED_TAGS, "power-driver", "power-output-driver"}
+DEFAULT_PREFIX = 22  # the homelab LAN; NetBox keeps the prefix of an existing primary IP
+
+
+@dataclass
+class Proposal:
+    board: str
+    kind: str
+    summary: str
+    found: dict = field(default_factory=dict)  # what the host runs
+    netbox: dict = field(default_factory=dict)  # what NetBox says
+    ops: list[dict] = field(default_factory=list)
+    applicable: bool = False
+
+    @property
+    def fingerprint(self) -> str:
+        # Hash the redacted values: a hash of a raw secret must never leave the host.
+        blob = [self.board, self.kind, redact(self.ops), redact(self.found)]
+        return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
+
+    def payload(self) -> dict:
+        return {
+            "board": self.board,
+            "kind": self.kind,
+            "fingerprint": self.fingerprint,
+            "summary": self.summary,
+            "found": redact(self.found),
+            "netbox": redact(self.netbox),
+            "ops": redact(self.ops),
+            "applicable": self.applicable,
+        }
+
+
+def _power_classes(exporter_configs_dir: Path) -> set[str]:
+    classes: set[str] = set()
+    for path in sorted((Path(exporter_configs_dir) / "templates" / "power").glob("*.yaml")):
+        classes |= template_resources(path)
+    return classes
+
+
+def guess_setup(
+    resource_classes: set[str],
+    boot_strategy: str | None,
+    setups: list[dict],
+    exporter_configs_dir: Path,
+) -> str | None:
+    """Slug of the setup whose strategy matches and whose template exports every non-power class."""
+    wanted = set(resource_classes) - _power_classes(exporter_configs_dir)
+    if not boot_strategy or not wanted:
+        return None
+    for setup in sorted(setups, key=lambda s: s["slug"]):
+        if setup.get("boot_strategy") != boot_strategy:
+            continue
+        path = Path(exporter_configs_dir) / "templates" / f"{setup['template']}.yaml"
+        if path.is_file() and wanted <= template_resources(path):
+            return setup["slug"]
+    return None
+
+
+def _resources(deployed: DeployedConfig | None, groups: list[str]) -> dict[str, dict]:
+    """{resource class: params} over the board's groups."""
+    found: dict[str, dict] = {}
+    if deployed is None:
+        return found
+    for group in groups:
+        for name, params in (deployed.groups.get(group) or {}).items():
+            params = params if isinstance(params, dict) else {}
+            found.setdefault(str(params.get("cls") or name), params)
+    return found
+
+
+def _unset(value) -> bool:
+    return value in (None, "", {}, [])
+
+
+def _adopt(board, spec, res, place, setups, host_device, configs_dir, hardware) -> Proposal | None:
+    tags = (place or {}).get("tags") or {}
+    record = spec.get("board_record")
+    guess = guess_setup(set(res), tags.get("boot-strategy"), setups, configs_dir)
+
+    fields: dict = {}
+    if guess:
+        fields["setup"] = guess
+    if record is None:
+        fields["state"] = "active" if guess else "unmanaged"
+    if host_device:
+        fields["exporter_host"] = host_device
+    # A secret never belongs in NetBox Board fields (and redaction would leave "<redacted>").
+    extra = {
+        k: v for k, v in tags.items() if k not in _NOT_EXTRA_TAGS and not SECRET_KEY.search(str(k))
+    }
+    if extra:
+        fields["extra_tags"] = extra
+
+    jtag = res.get("XilinxDeviceJTAG") or {}
+    tvars = {k: jtag[k] for k in ("root_target", "microblaze_target") if k in jtag}
+    tvars = {k: v for k, v in tvars.items() if not SECRET_KEY.search(k)}
+    vivado = (res.get("XilinxVivadoTool") or {}).get("vivado_path")
+    if vivado and vivado != getattr(hardware, "vivado_path", None):
+        tvars["vivado_path"] = vivado
+    if tvars:
+        fields["template_vars"] = tvars
+
+    kuiper = res.get("KuiperRelease") or {}
+    for key, source in (
+        ("kuiper_release", "release_version"),
+        ("kuiper_bootbin", "BOOTBIN_path"),
+        ("kuiper_devicetree", "device_tree_path"),
+        ("kuiper_kernel", "kernel_path"),
+    ):
+        if kuiper.get(source):
+            fields[key] = kuiper[source]
+
+    before = {k: (record or {}).get(k) for k in fields}
+    if record is not None:
+        # Fill gaps only: leave what a person already set in NetBox alone.
+        fields = {k: v for k, v in fields.items() if _unset(before[k])}
+        before = {k: before[k] for k in fields}
+    if not fields:
+        return None
+    summary = (
+        f"Record {board} as a {guess} board in NetBox"
+        if guess
+        else f"Record {board} in NetBox as unmanaged: no setup matches what the host runs"
+    )
+    return Proposal(
+        board,
+        "adopt",
+        summary,
+        found=dict(fields),
+        netbox={k: before[k] for k in fields} if record is not None else {"board": None},
+        ops=[{"op": "set_board", "board": board, "fields": fields, "before": before}],
+        applicable=True,
+    )
+
+
+def proposals_for(
+    board: str,
+    spec: dict | None,
+    deployed: DeployedConfig | None,
+    groups: list[str],
+    place: dict | None,
+    setups: list[dict],
+    host_device: str,
+    exporter_configs_dir: Path,
+    hardware: HostHardware | None = None,
+) -> list[Proposal]:
+    if spec is None:
+        return [
+            Proposal(
+                board,
+                "missing-device",
+                f"No NetBox device named {board}; onboard it with adi-lg netbox add-hardware",
+                found={"board": board},
+                netbox={"device": None},
+            )
+        ]
+
+    res = _resources(deployed, groups)
+    tags = (place or {}).get("tags") or {}
+    out: list[Proposal] = []
+    device_id = spec["device_id"]
+    missing = spec.get("missing") or []
+
+    if "board" in missing or "setup" in missing:
+        adopt = _adopt(board, spec, res, place, setups, host_device, exporter_configs_dir, hardware)
+        if adopt:
+            out.append(adopt)
+
+    for field_name, tag, current in (
+        ("carrier", "carrier", spec.get("carrier")),
+        ("daughter_board", "daughter-board", spec.get("chip")),
+        ("runner_label", "runner", (spec.get("tags") or {}).get("runner")),
+    ):
+        value = tags.get(tag)
+        if value and _unset(current):
+            out.append(
+                Proposal(
+                    board,
+                    "set-field",
+                    f"Set {field_name} on {board} to {value}",
+                    found={field_name: value},
+                    netbox={field_name: None},
+                    ops=[
+                        {
+                            "op": "set_custom_field",
+                            "model": "dcim.device",
+                            "id": device_id,
+                            "field": field_name,
+                            "before": None,
+                            "after": value,
+                        }
+                    ],
+                    applicable=True,
+                )
+            )
+
+    conns = spec.get("connections") or {}
+    uart = conns.get("uart")
+    port = (res.get("RawSerialPort") or {}).get("port")
+    if uart and uart.get("port_id") is not None and port and port != uart.get("serial_path"):
+        out.append(
+            Proposal(
+                board,
+                "set-serial-path",
+                f"Set labgrid_serial_path on {uart.get('device')} / {uart.get('port')} "
+                "to the port the host exports",
+                found={"serial_path": port},
+                netbox={"serial_path": uart.get("serial_path")},
+                ops=[
+                    {
+                        "op": "set_custom_field",
+                        "model": "dcim.consoleserverport",
+                        "id": uart["port_id"],
+                        "field": "labgrid_serial_path",
+                        "before": uart.get("serial_path"),
+                        "after": port,
+                    }
+                ],
+                applicable=True,
+            )
+        )
+
+    address = (res.get("NetworkService") or {}).get("address")
+    if isinstance(address, str):
+        try:
+            ip = ipaddress.ip_address(address.strip())
+        except ValueError:
+            ip = None  # a hostname: NetBox needs an address
+        if ip is not None and ip.version != 4:
+            ip = None  # apply compares primary_ip4 against a v4 `before`
+        target = spec.get("target_ip")
+        if ip is not None and str(ip) != target:
+            out.append(
+                Proposal(
+                    board,
+                    "set-ip",
+                    f"Set the primary IP of {board} to {ip}",
+                    found={"target_ip": str(ip)},
+                    netbox={"target_ip": target},
+                    ops=[
+                        {
+                            "op": "set_primary_ip",
+                            "id": device_id,
+                            "before": target,
+                            "after": f"{ip}/{DEFAULT_PREFIX}",
+                        }
+                    ],
+                    applicable=True,
+                )
+            )
+
+    mux = res.get("USBSDMuxDevice")
+    if mux is not None and not conns.get("sd"):
+        path = mux.get("control_path")
+        out.append(
+            Proposal(
+                board,
+                "missing-connection",
+                f"Exporter config uses an SD mux ({path}) but NetBox has no SD connection for {board}",
+                found={"kind": "sd", "control_path": path},
+                netbox={"sd": None},
+            )
+        )
+    jtag = res.get("XilinxDeviceJTAG")
+    if jtag is not None and not conns.get("jtag"):
+        where = deployed.path if deployed else "the exporter config"
+        out.append(
+            Proposal(
+                board,
+                "missing-connection",
+                f"Exporter config {where} uses a JTAG cable but NetBox has no JTAG connection for {board}",
+                found={"kind": "jtag", "root_target": jtag.get("root_target")},
+                netbox={"jtag": None},
+            )
+        )
+    return out

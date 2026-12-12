@@ -1,0 +1,4 @@
+mini2:
+  USBSerialPort:
+    match:
+      ID_SERIAL_SHORT: ABC123

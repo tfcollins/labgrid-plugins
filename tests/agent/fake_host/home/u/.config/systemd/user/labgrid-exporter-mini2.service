@@ -1,0 +1,2 @@
+[Service]
+ExecStart=/home/u/.venv/bin/labgrid-exporter --isolated %h/.config/labgrid/exporter.yaml

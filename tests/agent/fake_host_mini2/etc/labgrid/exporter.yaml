@@ -1,0 +1,5 @@
+## stale: what the inactive system unit would serve
+mini2:
+  USBSerialPort:
+    match:
+      ID_SERIAL_SHORT: OLD999

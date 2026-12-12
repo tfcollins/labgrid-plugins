@@ -56,6 +56,7 @@ Guides for lab administrators to deploy physical lab hosts, configure exporters,
    add-an-exporter-and-dut
    onboarding-a-lab-host
    netbox-onboarding
+   netbox-agent
    coordinator
    coordinator-testing
    exporter-setup

@@ -1,0 +1,8 @@
+# labgrid exporter settings (lablp-like: the exporter name is not the hostname)
+LG_COORDINATOR=10.0.0.41:20408
+LG_EXPORTER_NAME=lablp.local
+
+LG_EXPORTER_YAML="/etc/labgrid/exporter.yaml"
+LG_EXPORTER_EXTRA_ARGS=--hostname lablp.local
+# a secret the agent must never send anywhere
+HA_TOKEN=envsecret42

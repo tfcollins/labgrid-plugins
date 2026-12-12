@@ -1,0 +1,3 @@
+LG_COORDINATOR=10.0.0.41:20408
+LG_EXPORTER_NAME=mini2
+LG_EXPORTER_YAML=/etc/labgrid/exporter.yaml

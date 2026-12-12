@@ -1,0 +1,18 @@
+[Unit]
+Description=adi-lg agent: report this exporter host's state to NetBox (read-only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=300
+NoNewPrivileges=yes
+# The agent only reads: the whole file system is read-only to it.
+ProtectSystem=strict
+ProtectHome=read-only
+EnvironmentFile=/etc/labgrid/agent.env
+# Edit before installing: User= is the account that owns the exporter configs and runs
+# any user-level labgrid-exporter unit (the agent asks that user's systemd whether it is
+# active); ExecStart= points at the venv that has labgrid-plugins installed.
+User=<user>
+ExecStart=/home/<user>/labgrid/agent-venv/bin/adi-lg agent once
