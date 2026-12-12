@@ -1,0 +1,5 @@
+[Unit]
+Description=labgrid exporter
+
+[Service]
+ExecStart=/usr/local/bin/labgrid-exporter -c 10.0.0.41 -n lablp /etc/labgrid/exporter.yaml
