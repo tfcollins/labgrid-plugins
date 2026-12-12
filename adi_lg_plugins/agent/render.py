@@ -17,18 +17,10 @@ class RenderError(Exception):
 
 
 def _power_settings(spec: dict) -> dict:
-    """``connections.power[0].settings``, with the contract's ``model``/``entity`` spellings
-    read as labgrid_power's ``type``/``entity_id``."""
+    """``connections.power[0].settings`` (a ``labgrid_power`` value), or {}."""
     power = (spec.get("connections") or {}).get("power") or []
     settings = (power[0].get("settings") if power else None) or {}
-    if not isinstance(settings, dict):
-        return {}
-    settings = dict(settings)
-    if "type" not in settings and "model" in settings:
-        settings["type"] = settings.pop("model")
-    if "entity_id" not in settings and "entity" in settings:
-        settings["entity_id"] = settings.pop("entity")
-    return settings
+    return settings if isinstance(settings, dict) else {}
 
 
 def template_context(spec: dict, hardware: HostHardware | None) -> dict:
@@ -56,10 +48,11 @@ def template_context(spec: dict, hardware: HostHardware | None) -> dict:
         derived["power"] = key
         derived.update(answers)
         power = POWER_TYPES[key]
-        outlets = conns.get("power") or []
-        outlet = outlets[0].get("outlet")
-        if outlet:
-            value = client.outlet_answer(power, str(outlet), len(outlets))
+        entry = (conns.get("power") or [{}])[0]
+        if entry.get("outlet"):
+            value = client.outlet_answer(
+                power, str(entry["outlet"]), int(entry.get("outlets") or 1)
+            )
             if value is not None and power.outlet_field is not None:
                 derived[power.outlet_field.var] = value
 
@@ -78,13 +71,10 @@ def _template_path(spec: dict, exporter_configs_dir: Path) -> Path:
     setup = spec.get("setup")
     if not setup or not setup.get("template"):
         raise RenderError("board has no setup")
-    name = setup["template"]
-    base = Path(exporter_configs_dir) / "templates"
-    for candidate in (name, name.removesuffix(".j2")):
-        path = base / candidate
-        if path.is_file():
-            return path
-    raise RenderError(f"template {name} not found")
+    path = Path(exporter_configs_dir) / "templates" / f"{setup['template']}.yaml"
+    if not path.is_file():
+        raise RenderError(f"template {setup['template']} not found")
+    return path
 
 
 def render_spec(

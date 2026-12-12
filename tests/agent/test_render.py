@@ -18,8 +18,8 @@ def spec():
 
 def test_golden_spec_renders_soc_sdmux(spec):
     groups = render.render_spec(spec, None, CONFIGS)
-    assert list(groups) == ["ZCU102_ADRV9009"]
-    resources = groups["ZCU102_ADRV9009"]
+    assert list(groups) == ["ZCU102_AD9081"]
+    resources = groups["ZCU102_AD9081"]
     assert {r["cls"] for r in resources.values()} == {
         "KuiperRelease",
         "MassStorageDevice",
@@ -29,8 +29,14 @@ def test_golden_spec_renders_soc_sdmux(spec):
         "HomeAssistantOutlet",
     }
     assert resources["RawSerialPort"]["port"] == spec["connections"]["uart"]["serial_path"]
-    assert resources["NetworkService"]["address"] == "10.0.0.50"
-    assert resources["HomeAssistantOutlet"]["entity_id"] == "switch.zcu102"
+    assert resources["NetworkService"]["address"] == "10.0.0.157"
+    kuiper = resources["KuiperRelease"]
+    bf = spec["boot_files"]
+    assert kuiper["release_version"] == bf["kuiper_release"]
+    assert kuiper["BOOTBIN_path"] == bf["kuiper_bootbin"]
+    assert kuiper["device_tree_path"] == bf["kuiper_devicetree"]
+    assert kuiper["kernel_path"] == bf["kuiper_kernel"]
+    assert resources["HomeAssistantOutlet"]["entity_id"] == "switch.lab_outlet_4"
     assert resources["HomeAssistantOutlet"]["token"] == "<redacted>"
     assert resources["HomeAssistantOutlet"]["url"] == '{{ env["HOMEASSISTANT_URL"] }}'
 
@@ -42,7 +48,7 @@ def test_no_setup_raises_render_error(spec):
 
 
 def test_missing_template_raises_render_error(spec):
-    spec["setup"]["template"] = "nope.yaml.j2"
+    spec["setup"]["template"] = "nope"
     with pytest.raises(render.RenderError, match="nope"):
         render.render_spec(spec, None, CONFIGS)
 
@@ -56,17 +62,24 @@ def test_missing_variable_names_it_without_rendered_text(spec):
 
 def test_template_context(spec):
     ctx = render.template_context(spec, None)
-    assert ctx["chip"] == "adrv9009"
+    assert ctx["chip"] == "ad9081"
     assert ctx["carrier"] == "zcu102"
-    assert ctx["target_ip"] == "10.0.0.50"
-    assert ctx["serial_port"] == "/dev/serial/by-id/usb-FTDI-if00"
-    assert ctx["sdmux_path"] == "/dev/usb-sd-mux/id-0"
-    assert ctx["boot_partition"] == "1"
+    assert ctx["target_ip"] == "10.0.0.157"
+    assert ctx["serial_port"] == spec["connections"]["uart"]["serial_path"]
+    assert ctx["sdmux_path"] == "/dev/sg0"
+    assert ctx["boot_partition"].endswith("-part1")
     assert ctx["power"] == "homeassistant"
-    assert ctx["power_outlet"] == "switch.zcu102"
-    assert ctx["timeout"] == 30
-    assert ctx["kernel"].endswith(".dtb")
+    assert ctx["power_outlet"] == "switch.lab_outlet_4"
+    assert ctx["kuiper_kernel"] == "release:zynqmp-common/Image"
     assert "vivado_path" not in ctx
+
+
+def test_setup_defaults_under_template_vars(spec):
+    spec["setup"]["defaults"] = {"timeout": 30, "chip": "x"}
+    spec["template_vars"] = {"timeout": 60}
+    ctx = render.template_context(spec, None)
+    assert ctx["timeout"] == 60
+    assert ctx["chip"] == "ad9081"
 
 
 def test_sparse_spec_context_leaves_unset_keys_out():
@@ -86,13 +99,14 @@ def test_kuiper_boot_files(spec):
     ctx = render.template_context(spec, None)
     assert ctx["kuiper_release"] == "2023_R2_P1"
     assert ctx["kuiper_bootbin"] == "r/BOOT.BIN"
+    assert "kuiper_kernel" not in ctx
 
 
 def test_template_cannot_execute_code(spec, tmp_path):
     tdir = tmp_path / "templates"
     tdir.mkdir()
     (tdir / "evil.yaml").write_text("g:\n  x: {{ ''.__class__.__mro__ }}\n")
-    spec["setup"]["template"] = "evil.yaml"
+    spec["setup"]["template"] = "evil"
     with pytest.raises(render.RenderError):
         render.render_spec(spec, None, tmp_path)
 
