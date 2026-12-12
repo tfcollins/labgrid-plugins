@@ -387,3 +387,73 @@ def test_systemctl_is_active_other_user_is_not_asked(monkeypatch, tmp_path):
 def test_systemctl_is_active_unknown(monkeypatch, run):
     monkeypatch.setattr(deployed_mod.subprocess, "run", run)
     assert systemctl_is_active("labgrid-exporter.service", None) is None
+
+
+MINI2_YAML = """
+tlab:
+  location: bench
+  NetworkService: {address: 10.0.0.5, username: root}
+  RawSerialPort: {port: /dev/ttyUSB0}
+  USBSDMuxDevice: {match: {ID_PATH: pci-0}}
+  MassStorageDevice: {path: /dev/sdz}
+  KuiperRelease: {release_version: 2023_R2_P1}
+  VesyncOutlet: {outlet_names: x, username: u, password: hunter2}
+  XilinxDeviceJTAG: {}
+  XilinxVivadoTool: {}
+"""
+VPK180_YAML = """
+vpk180:
+  location: rack
+  HomeAssistantOutlet: {url: http://ha, entity: switch.x}
+  sc-port:
+    cls: NetworkService
+    address: 10.0.0.6
+    username: root
+  target-port:
+    cls: NetworkService
+    address: 10.0.0.7
+    username: root
+  skipped:
+"""
+
+
+def _cfg(tmp_path, text):
+    (tmp_path / "etc/labgrid").mkdir(parents=True)
+    (tmp_path / "etc/labgrid/exporter.yaml").write_text(text)
+    [cfg] = find_deployed(str(tmp_path), hostname="h")
+    return cfg
+
+
+def test_location_is_not_a_resource_class(tmp_path):
+    cfg = _cfg(tmp_path, MINI2_YAML)
+    assert sorted(cfg.groups["tlab"]) == [
+        "KuiperRelease",
+        "MassStorageDevice",
+        "NetworkService",
+        "RawSerialPort",
+        "USBSDMuxDevice",
+        "VesyncOutlet",
+        "XilinxDeviceJTAG",
+        "XilinxVivadoTool",
+    ]
+    assert cfg.groups["tlab"]["VesyncOutlet"]["password"] == "<redacted>"
+
+
+def test_named_resources_are_keyed_by_cls(tmp_path):
+    g = _cfg(tmp_path, VPK180_YAML).groups["vpk180"]
+    assert "location" not in g and "skipped" not in g  # None entries are skipped, as labgrid does
+    # first of the two NetworkServices takes the class key, minus ``cls``
+    assert g["NetworkService"] == {"address": "10.0.0.6", "username": "root"}
+    # the second is kept under its own name with ``cls`` so it is not lost
+    assert g["target-port"] == {"cls": "NetworkService", "address": "10.0.0.7", "username": "root"}
+    assert sorted(g) == ["HomeAssistantOutlet", "NetworkService", "target-port"]
+
+
+def test_named_resources_keep_both_in_comparison(tmp_path):
+    from adi_lg_plugins.agent.checks import _by_class
+    from adi_lg_plugins.agent.propose import _resources
+
+    cfg = _cfg(tmp_path, VPK180_YAML)
+    by_class = _by_class(cfg.groups["vpk180"])
+    assert sorted(p["address"] for p in by_class["NetworkService"]) == ["10.0.0.6", "10.0.0.7"]
+    assert set(_resources(cfg, ["vpk180"])) == {"HomeAssistantOutlet", "NetworkService"}
