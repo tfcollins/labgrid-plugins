@@ -191,7 +191,8 @@ def run_cycle(cfg: AgentConfig, *, dry_run: bool = False) -> CycleResult:
     """
     client = make_client(cfg)
     hardware: HostHardware = discover_local(cfg.root)
-    deployed = find_deployed(cfg.root, hostname=cfg.exporter_hostname)
+    unit_problems: list[str] = []
+    deployed = find_deployed(cfg.root, hostname=cfg.exporter_hostname, problems=unit_problems)
     usable = selectable(deployed)
     errors: list[str] = []
 
@@ -204,6 +205,10 @@ def run_cycle(cfg: AgentConfig, *, dry_run: bool = False) -> CycleResult:
 
     setups = client.setups()
     boards = _select_boards(places, usable, client, cfg.host_device)
+
+    # An exporter unit whose name or config is unknown (e.g. an EnvironmentFile this user
+    # can't read): its places can't be matched, so say so rather than report 0 boards.
+    errors += sorted(set(unit_problems))
 
     check_list: list[dict] = []
     proposal_list: list[dict] = []

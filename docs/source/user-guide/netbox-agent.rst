@@ -63,6 +63,9 @@ Exit status
     still reported.
   - The host runs exporter configs but no coordinator place matches them (and NetBox lists no
     board for the host), so no board was checked.
+  - An exporter unit's name or config path could not be worked out, for example because its
+    ``EnvironmentFile=`` is not readable by the agent's user, or it uses ``%i``. The line names
+    the unit and the file, never their contents; that unit's boards are not matched.
 
 Install
 -------
@@ -81,7 +84,9 @@ On the exporter host, with labgrid-plugins installed in a virtualenv:
    service, replace ``<user>`` in ``User=`` with the account that owns the exporter configs
    (and runs any user-level exporter unit), and point ``ExecStart=`` at that venv's
    ``bin/adi-lg agent once`` (default ``/home/<user>/labgrid/agent-venv``). The unit is
-   sandboxed read-only (``ProtectSystem=strict``, ``ProtectHome=read-only``).
+   sandboxed read-only (``ProtectSystem=strict``, ``ProtectHome=read-only``). That user must be
+   able to read the exporter units' ``EnvironmentFile=`` (usually
+   ``/etc/default/labgrid-exporter``): systemd reads it as root, the agent does not.
 3. ``systemctl daemon-reload && systemctl enable --now adi-lg-agent.timer``.
 
 The timer runs it 2 minutes after boot and every 5 minutes after that.

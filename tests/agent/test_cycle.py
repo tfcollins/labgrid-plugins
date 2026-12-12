@@ -178,6 +178,28 @@ def test_no_place_matches_this_hosts_exporters(env, monkeypatch):
     assert len([line for line in out.output.splitlines() if line.startswith("ERROR")]) == 1
 
 
+def test_unreadable_environment_file_is_an_error(env, monkeypatch, caplog):
+    # bq/nemo/nuc/lablp name their exporter only in /etc/default/labgrid-exporter; if the
+    # agent's user can't read it, say so instead of quietly posting 0 boards
+    real_open = open
+
+    def guarded(path, *a, **k):
+        if str(path).endswith("/etc/default/labgrid-exporter"):
+            raise PermissionError(13, "denied")
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", guarded)
+    result = cycle.run_cycle(_cfg())
+    assert result.report["checks"] == [] and env.reports == [result.report]
+    assert any("/etc/default/labgrid-exporter is not readable" in e for e in result.errors)
+    monkeypatch.setattr(agent_cli.AgentConfig, "from_env", classmethod(lambda cls: _cfg()))
+    out = CliRunner().invoke(agent_cli.agent_group, ["once"])
+    assert out.exit_code == 2
+    errors = [line for line in out.output.splitlines() if line.startswith("ERROR")]
+    assert len(errors) == 1 and "/etc/default/labgrid-exporter" in errors[0]
+    assert "envsecret42" not in out.output + caplog.text
+
+
 def test_one_spec_fetch_5xx_makes_only_that_board_unknown(env):
     env.unavailable_spec = {"vpk180"}
     result = cycle.run_cycle(_cfg())

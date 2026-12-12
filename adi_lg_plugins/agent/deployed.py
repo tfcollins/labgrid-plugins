@@ -1,18 +1,21 @@
 """The exporter configs this host runs, rendered safely and redacted.
 
-Read-only: lists directories and reads unit files and configs. It never opens a
-device node and never reads real environment variables, so a config's
-``{{ env["X"] }}`` lookups stay as placeholder text.
+Read-only: lists directories, reads unit files, their ``EnvironmentFile=`` files and the
+configs, and asks ``systemctl [--user] is-active`` about exporter units. It never opens a
+device node and never reads real environment variables, so a config's ``{{ env["X"] }}``
+lookups stay as placeholder text. Environment file values are used only to expand
+``$VAR``/``${VAR}`` in a unit and never leave this module.
 
-The search rules mirror ``adi_lg_plugins.tools.netbox.discover.PROBE`` (a string run
-remotely, so it can't be imported): ``/etc/labgrid/**/*.yaml`` plus the ``.yaml`` paths
-that ``labgrid-exporter`` units in ``/etc/systemd/system`` and
-``/home/*/.config/systemd/user`` name, with ``%h`` expanded.
+Configs: ``/etc/labgrid/**/*.yaml`` plus the ``.yaml`` paths that ``labgrid-exporter`` units
+in ``/etc/systemd/system`` and ``/home/*/.config/systemd/user`` name, after expanding
+``%h``, ``%H``, ``%l`` and the unit's environment (``adi_lg_plugins.tools.netbox.discover.PROBE``
+uses the same globs on the raw unit text, without that expansion).
 """
 
 from __future__ import annotations
 
 import glob
+import logging
 import os
 import pwd
 import re
@@ -29,6 +32,8 @@ import yaml
 
 from adi_lg_plugins.agent.redact import redact
 from adi_lg_plugins.tools.netbox.provision import _ExporterEnv
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -87,20 +92,20 @@ def _directive_values(text: str, key: str) -> list[str]:
     ]
 
 
-def _unit_env(root: str, text: str) -> tuple[dict[str, str], bool]:
-    """The unit's Environment= and EnvironmentFile= variables, and whether all could be read.
+def _unit_env(root: str, text: str) -> tuple[dict[str, str], list[str]]:
+    """The unit's Environment= and EnvironmentFile= variables, and the problems reading them.
 
     The values are used only to expand ``$VAR`` in the unit: they may hold secrets, so they
     never leave this function except as the expanded unit text, of which only config paths
     and the exporter name are kept.
     """
     env: dict[str, str] = {}
-    complete = True
+    problems: list[str] = []  # paths and reasons only
     for value in _directive_values(text, "Environment"):
         try:
             words = shlex.split(value)
         except ValueError:
-            complete = False
+            problems.append("an Environment= line could not be parsed")
             continue
         for word in words:
             if "=" in word:
@@ -115,11 +120,12 @@ def _unit_env(root: str, text: str) -> tuple[dict[str, str], bool]:
             with open(root + path, encoding="utf-8") as f:
                 env.update(_parse_env_file(f.read()))
         except FileNotFoundError:
-            if not optional:
-                complete = False  # systemd would refuse to start the unit
-        except (OSError, UnicodeDecodeError):
-            complete = False  # exists but unreadable by this user: its variables are unknown
-    return env, complete
+            if not optional:  # systemd would refuse to start the unit
+                problems.append(f"EnvironmentFile {path} is missing")
+        except (OSError, UnicodeDecodeError) as e:
+            # e.g. 0600 root: systemd reads it as root, this agent runs as a user
+            problems.append(f"EnvironmentFile {path} is not readable ({type(e).__name__})")
+    return env, problems
 
 
 def _expand(text: str, env: dict[str, str], complete: bool) -> str:
@@ -215,9 +221,13 @@ def _unknown_activity(unit: str, user_home: str | None) -> bool | None:
 
 
 def _unit_configs(
-    root: str, hostname: str, is_active: IsActive
+    root: str, hostname: str, is_active: IsActive, problems: list[str]
 ) -> dict[str, tuple[str | None, bool | None]]:
-    """{config path: (exporter name, unit active)} for configs labgrid-exporter units run."""
+    """{config path: (exporter name, unit active)} for configs labgrid-exporter units run.
+
+    Units whose exporter name can't be worked out are added to ``problems`` (unit and
+    environment file paths only, never values).
+    """
     units = sorted(glob.glob(root + "/etc/systemd/system/*.service"))
     units += sorted(glob.glob(root + "/home/*/.config/systemd/user/*.service"))
     named: dict[str, tuple[str | None, bool | None]] = {}
@@ -233,8 +243,14 @@ def _unit_configs(
             text = text.replace("%h", user_home)
         # systemd's host name specifiers (e.g. ``-n %H-hdl-builder``); %i and others stay
         text = text.replace("%H", hostname).replace("%l", hostname.split(".")[0])
-        text = _expand(text, *_unit_env(root, text))
+        env, env_problems = _unit_env(root, text)
+        text = _expand(text, env, not env_problems)
         name = _exporter_name(text, hostname)
+        if name is None or "${" in text:
+            # its places can't be matched, and an unexpanded ${VAR} may hide its config path
+            why = "; ".join(env_problems) or "it uses a systemd specifier or an unset variable"
+            problems.append(f"{unit_path}: exporter name or config not known: {why}")
+            log.warning("%s", problems[-1])
         active = is_active(os.path.basename(unit_path), user_home)
         for path in _YAML_PATH.findall(text):
             # an active unit's claim on a path wins over an inactive or unknown one
@@ -274,19 +290,23 @@ def _load(root: str, path: str) -> tuple[dict[str, dict], str | None]:
 
 
 def find_deployed(
-    root: str = "", hostname: str | None = None, is_active: IsActive | None = None
+    root: str = "",
+    hostname: str | None = None,
+    is_active: IsActive | None = None,
+    problems: list[str] | None = None,
 ) -> list[DeployedConfig]:
     """Every exporter config on this host. ``root`` prefixes paths read (tests use a fake tree).
 
     ``hostname`` is the exporter name of a unit without ``-n`` (labgrid's default: the full
     ``socket.gethostname()``). ``is_active`` says whether a unit runs; it defaults to asking
-    systemctl, or to "unknown" for every unit when ``root`` is set.
+    systemctl, or to "unknown" for every unit when ``root`` is set. Units whose exporter
+    name or config path could not be worked out are appended to ``problems``.
     """
     root = root.rstrip("/")
     hostname = hostname or socket.gethostname()
     if is_active is None:
         is_active = _unknown_activity if root else systemctl_is_active
-    named = _unit_configs(root, hostname, is_active)
+    named = _unit_configs(root, hostname, is_active, problems if problems is not None else [])
     paths = {p[len(root) :] for p in glob.glob(root + "/etc/labgrid/**/*.yaml", recursive=True)}
     paths |= set(named)
     result = []

@@ -260,13 +260,20 @@ def test_unreadable_environment_file_leaves_name_unknown(tmp_path, monkeypatch):
         return real_open(path, *a, **k)
 
     monkeypatch.setattr("builtins.open", guarded)
-    (d,) = find_deployed(root, hostname="h")
+    problems = []
+    (d,) = find_deployed(root, hostname="h", problems=problems)
     assert d.exporter is None
+    assert problems == [
+        "/etc/systemd/system/labgrid-exporter.service: exporter name or config not known: "
+        "EnvironmentFile /etc/default/lg is not readable (PermissionError)"
+    ]
 
 
 def test_environment_file_values_never_leave(caplog):
     caplog.set_level(logging.DEBUG)
-    got = find_deployed(ROOT, hostname="h")
+    problems = []
+    got = find_deployed(ROOT, hostname="h", problems=problems)
+    assert problems == []
     assert "envsecret42" not in repr(got)
     assert "envsecret42" not in caplog.text
     assert "lablp.local" in repr(got)  # only the resulting exporter name
