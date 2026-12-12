@@ -1,0 +1,247 @@
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from adi_lg_plugins.agent.deployed import DeployedConfig
+from adi_lg_plugins.agent.propose import COMPUTED_TAGS, Proposal, guess_setup, proposals_for
+
+GOLDEN = Path(__file__).parent / "board_spec_v1.json"
+CONFIGS = Path(__file__).resolve().parents[2] / "exporter_configs"
+SETUPS = [
+    {"slug": "soc-ssh", "template": "soc-ssh", "boot_strategy": "BootFPGASoCSSH"},
+    {"slug": "soc-sdmux", "template": "soc-sdmux", "boot_strategy": "BootFPGASoC"},
+    {"slug": "soc-tftp", "template": "soc-tftp", "boot_strategy": "BootFPGASoCTFTP"},
+]
+TAGS = {
+    "boot-strategy": "BootFPGASoC",
+    "carrier": "zcu102",
+    "daughter-board": "ad9081",
+    "hdl-config": "m8_l4_vcxo122p88",
+    "runner": "hw-bq",
+}
+
+
+def sdmux_config(password="analog"):
+    return DeployedConfig(
+        "/etc/labgrid/mini2.yaml",
+        "mini2",
+        {
+            "ZCU102_AD9081": {
+                "NetworkService": {
+                    "cls": "NetworkService",
+                    "address": "10.0.0.157",
+                    "username": "root",
+                    "password": password,
+                },
+                "RawSerialPort": {"cls": "RawSerialPort", "port": "/dev/ttyUSB0"},
+                "USBSDMuxDevice": {"cls": "USBSDMuxDevice", "control_path": "/dev/sg0"},
+                "MassStorageDevice": {"cls": "MassStorageDevice", "path": "/dev/x"},
+                "KuiperRelease": {
+                    "cls": "KuiperRelease",
+                    "release_version": "2023_R2_P1",
+                    "BOOTBIN_path": "release:a/BOOT.BIN",
+                    "device_tree_path": None,
+                    "kernel_path": None,
+                },
+                "VesyncOutlet": {"cls": "VesyncOutlet", "outlet_names": "x"},
+            }
+        },
+    )
+
+
+@pytest.fixture
+def full():
+    return json.loads(GOLDEN.read_text())
+
+
+@pytest.fixture
+def sparse(full):
+    spec = copy.deepcopy(full)
+    spec.update(
+        setup=None,
+        carrier=None,
+        chip=None,
+        target_ip=None,
+        board_record=None,
+        missing=["board", "setup"],
+        tags={"board-location": "homelab"},
+    )
+    spec["connections"].update(sd=None, jtag=None)
+    spec["connections"]["uart"]["serial_path"] = None
+    return spec
+
+
+def run(spec, deployed=None, tags=TAGS, groups=("ZCU102_AD9081",)):
+    place = {"name": "mini2", "tags": dict(tags)}
+    return proposals_for(
+        "mini2", spec, deployed, list(groups), place, SETUPS, "mini2-host", CONFIGS
+    )
+
+
+def by_kind(props, kind):
+    return [p for p in props if p.kind == kind]
+
+
+def test_computed_tags_twin():
+    assert COMPUTED_TAGS == (
+        "boot-strategy",
+        "carrier",
+        "daughter-board",
+        "runner",
+        "board-location",
+    )
+
+
+def test_missing_device_not_applicable():
+    [p] = proposals_for("ghost", None, None, [], None, SETUPS, "h", CONFIGS)
+    assert (p.kind, p.applicable, p.ops) == ("missing-device", False, [])
+    assert p.summary == "No NetBox device named ghost; onboard it with adi-lg netbox add-hardware"
+
+
+def test_guess_setup():
+    assert (
+        guess_setup(
+            {"NetworkService", "USBSDMuxDevice", "VesyncOutlet"}, "BootFPGASoC", SETUPS, CONFIGS
+        )
+        == "soc-sdmux"
+    )
+    assert guess_setup({"XilinxDeviceJTAG"}, "BootFPGASoC", SETUPS, CONFIGS) is None
+    assert guess_setup(set(), "BootFPGASoC", SETUPS, CONFIGS) is None
+
+
+def test_adopt_mini2_like(sparse):
+    props = run(sparse, sdmux_config())
+    [adopt] = by_kind(props, "adopt")
+    [op] = adopt.ops
+    assert op["op"] == "set_board" and op["board"] == "mini2"
+    f = op["fields"]
+    assert f["setup"] == "soc-sdmux" and f["state"] == "active"
+    assert f["exporter_host"] == "mini2-host"
+    assert f["extra_tags"] == {"hdl-config": "m8_l4_vcxo122p88"}
+    assert f["kuiper_release"] == "2023_R2_P1" and f["kuiper_bootbin"] == "release:a/BOOT.BIN"
+    assert set(op["before"]) == set(f) and all(v is None for v in op["before"].values())
+    fields = {p.ops[0]["field"]: p.ops[0] for p in by_kind(props, "set-field")}
+    assert set(fields) == {"carrier", "daughter_board", "runner_label"}
+    assert fields["carrier"]["after"] == "zcu102" and fields["carrier"]["id"] == 42
+    assert fields["runner_label"]["before"] is None
+    assert fields["daughter_board"]["model"] == "dcim.device"
+
+
+def test_unmatched_setup_is_unmanaged(sparse):
+    props = run(sparse, sdmux_config(), tags={**TAGS, "boot-strategy": "BootVPK180"})
+    [adopt] = by_kind(props, "adopt")
+    f = adopt.ops[0]["fields"]
+    assert f["state"] == "unmanaged" and "setup" not in f
+
+
+def test_adopt_skipped_when_board_complete(full):
+    assert by_kind(run(full, sdmux_config()), "adopt") == []
+
+
+def test_adopt_when_board_exists_without_setup(full):
+    full["missing"] = ["setup"]
+    full["board_record"].update(setup=None, state="active")
+    [adopt] = by_kind(run(full, sdmux_config()), "adopt")
+    op = adopt.ops[0]
+    assert op["fields"]["setup"] == "soc-sdmux" and "state" not in op["fields"]
+    assert op["before"]["setup"] is None and set(op["before"]) == set(op["fields"])
+
+
+def test_set_serial_path_targets_console_server_port(full):
+    cfg = sdmux_config()
+    cfg.groups["ZCU102_AD9081"]["RawSerialPort"]["port"] = "/dev/serial/by-id/new-if01"
+    [p] = by_kind(run(full, cfg), "set-serial-path")
+    assert p.ops == [
+        {
+            "op": "set_custom_field",
+            "model": "dcim.consoleserverport",
+            "id": 412,
+            "field": "labgrid_serial_path",
+            "before": full["connections"]["uart"]["serial_path"],
+            "after": "/dev/serial/by-id/new-if01",
+        }
+    ]
+    assert p.applicable
+
+
+def test_set_ip(full):
+    cfg = sdmux_config()
+    cfg.groups["ZCU102_AD9081"]["NetworkService"]["address"] = "10.0.0.99"
+    [p] = by_kind(run(full, cfg), "set-ip")
+    assert p.ops == [
+        {"op": "set_primary_ip", "id": 42, "before": "10.0.0.157", "after": "10.0.0.99/22"}
+    ]
+    cfg.groups["ZCU102_AD9081"]["NetworkService"]["address"] = "board.local"
+    assert by_kind(run(full, cfg), "set-ip") == []
+    assert by_kind(run(full, sdmux_config()), "set-ip") == []
+
+
+def test_missing_connections(sparse):
+    cfg = sdmux_config()
+    cfg.groups["ZCU102_AD9081"]["XilinxDeviceJTAG"] = {"cls": "XilinxDeviceJTAG", "root_target": 1}
+    props = by_kind(run(sparse, cfg), "missing-connection")
+    assert {p.found["kind"] for p in props} == {"sd", "jtag"}
+    assert all(not p.applicable and p.ops == [] for p in props)
+    assert "/dev/sg0" in next(p for p in props if p.found["kind"] == "sd").summary
+
+
+def test_nothing_to_propose_when_in_agreement(full):
+    cfg = sdmux_config()
+    cfg.groups["ZCU102_AD9081"]["RawSerialPort"]["port"] = full["connections"]["uart"][
+        "serial_path"
+    ]
+    assert run(full, cfg) == []
+
+
+def test_fingerprint_stable_across_runs(sparse):
+    a = [p.fingerprint for p in run(sparse, sdmux_config())]
+    b = [p.fingerprint for p in run(copy.deepcopy(sparse), sdmux_config())]
+    assert a == b and len(set(a)) == len(a)
+    assert all(len(f) == 64 and f == f.lower() for f in a)
+
+
+def test_fingerprint_ignores_secret_values():
+    def prop(secret):
+        return Proposal("b", "k", "s", found={"password": secret}, ops=[{"x": {"token": secret}}])
+
+    assert prop("one").fingerprint == prop("two").fingerprint
+
+
+def test_proposals_carry_no_secrets(sparse):
+    props = run(sparse, sdmux_config("hunter2"))
+    assert props
+    assert "hunter2" not in json.dumps([p.payload() for p in props])
+
+
+def test_payload_shape(sparse):
+    p = run(sparse, sdmux_config())[0]
+    assert list(p.payload()) == [
+        "board",
+        "kind",
+        "fingerprint",
+        "summary",
+        "found",
+        "netbox",
+        "ops",
+        "applicable",
+    ]
+
+
+@pytest.mark.skipif(not os.environ.get("NETBOX_DUT_REPO"), reason="NETBOX_DUT_REPO not set")
+def test_ops_pass_netbox_validator(full, sparse):
+    path = Path(os.environ["NETBOX_DUT_REPO"]) / "netbox_dut" / "proposals.py"
+    mod_spec = importlib.util.spec_from_file_location("netbox_dut_proposals", path)
+    mod = importlib.util.module_from_spec(mod_spec)
+    mod_spec.loader.exec_module(mod)
+    cfg = sdmux_config()
+    cfg.groups["ZCU102_AD9081"]["RawSerialPort"]["port"] = "/dev/serial/by-id/other"
+    cfg.groups["ZCU102_AD9081"]["NetworkService"]["address"] = "10.0.0.99"
+    props = run(sparse, cfg) + run(full, cfg)
+    applicable = [p for p in props if p.applicable]
+    assert {p.kind for p in applicable} >= {"adopt", "set-field", "set-serial-path", "set-ip"}
+    for p in applicable:
+        assert mod.validate_ops(p.ops) == [], p.kind
