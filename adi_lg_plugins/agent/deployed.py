@@ -286,7 +286,37 @@ def _load(root: str, path: str) -> tuple[dict[str, dict], str | None]:
         return {}, None
     if not isinstance(data, dict):
         return {}, "config is not a mapping of groups"
-    return {str(g): redact(r if isinstance(r, dict) else {}) for g, r in data.items()}, None
+    return {
+        str(g): _group_resources(redact(r) if isinstance(r, dict) else {}) for g, r in data.items()
+    }, None
+
+
+def _group_resources(group: dict) -> dict[str, dict]:
+    """{resource class: params} for one group, following labgrid's exporter rules.
+
+    ``location`` is group metadata, not a resource, and a ``None`` entry is skipped (both as
+    in ``labgrid.remote.exporter``). A resource's class is its ``cls`` parameter, else its
+    name, so a named resource (``sc-port: {cls: NetworkService, ...}``) is keyed by its class
+    with ``cls`` removed from the params. Two resources of one class cannot share a key: the
+    first takes the class key and each later one keeps its own name (made unique) with
+    ``cls`` left in its params, which every consumer (``checks._by_class``,
+    ``propose._resources``) resolves to the same class, so none is dropped silently.
+    """
+    out: dict[str, dict] = {}
+    for name, params in group.items():
+        name = str(name)
+        if name == "location" or params is None:
+            continue
+        params = dict(params) if isinstance(params, dict) else {}
+        cls = str(params.get("cls", name))
+        if cls not in out:
+            out[cls] = {k: v for k, v in params.items() if k != "cls"}
+            continue
+        key, n = name, 2
+        while key in out:
+            key, n = f"{name}#{n}", n + 1
+        out[key] = {**params, "cls": cls}
+    return out
 
 
 def find_deployed(

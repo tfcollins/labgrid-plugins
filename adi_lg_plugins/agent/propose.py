@@ -66,17 +66,31 @@ def guess_setup(
     setups: list[dict],
     exporter_configs_dir: Path,
 ) -> str | None:
-    """Slug of the setup whose strategy matches and whose template exports every non-power class."""
-    wanted = set(resource_classes) - _power_classes(exporter_configs_dir)
-    if not boot_strategy or not wanted:
+    """Slug of the best-fitting setup, or None.
+
+    Candidates are setups whose ``boot_strategy`` equals the place's ``boot-strategy`` tag and
+    whose template resources, minus the power classes, are a subset of the deployed resource
+    classes (a host may export more than a template needs, e.g. an SD mux beside JTAG). The
+    candidate with the most template resources wins; ties go to the lowest slug.
+    """
+    deployed = set(resource_classes)
+    if not boot_strategy or not deployed - _power_classes(exporter_configs_dir):
         return None
-    for setup in sorted(setups, key=lambda s: s["slug"]):
+    power = _power_classes(exporter_configs_dir)
+    best: tuple[int, str] | None = None
+    for setup in setups:
         if setup.get("boot_strategy") != boot_strategy:
             continue
         path = Path(exporter_configs_dir) / "templates" / f"{setup['template']}.yaml"
-        if path.is_file() and wanted <= template_resources(path):
-            return setup["slug"]
-    return None
+        if not path.is_file():
+            continue
+        needed = template_resources(path) - power
+        if not needed <= deployed:
+            continue
+        rank = (-len(needed), setup["slug"])
+        if best is None or rank < best:
+            best = rank
+    return best[1] if best else None
 
 
 def _resources(deployed: DeployedConfig | None, groups: list[str]) -> dict[str, dict]:

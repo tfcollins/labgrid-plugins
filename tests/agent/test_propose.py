@@ -102,13 +102,77 @@ def test_missing_device_not_applicable():
     assert p.summary == "No NetBox device named ghost; onboard it with adi-lg netbox add-hardware"
 
 
-def test_guess_setup():
-    assert (
-        guess_setup(
-            {"NetworkService", "USBSDMuxDevice", "VesyncOutlet"}, "BootFPGASoC", SETUPS, CONFIGS
-        )
-        == "soc-sdmux"
-    )
+SEED = [  # slug -> boot_strategy, as in netbox-dut's 0002_seed.py
+    ("fabric-jtag", "BootFabric"),
+    ("rpi-ssh", "BootRPI"),
+    ("soc-sdmux", "BootFPGASoC"),
+    ("soc-selmap", "BootSelMap"),
+    ("soc-ssh", "BootFPGASoCSSH"),
+    ("soc-tftp", "BootFPGASoCTFTP"),
+    ("zynqmp-jtag", "BootZynqMPJTAG"),
+]
+ALL_SETUPS = [{"slug": s, "template": s, "boot_strategy": b} for s, b in SEED]
+_JTAG = ["NetworkService", "RawSerialPort", "XilinxDeviceJTAG", "XilinxVivadoTool"]
+_KUIPER = ["KuiperRelease", "NetworkService", "RawSerialPort"]
+# The classes each real prod host's exporter config deploys (`location` is never a class).
+REAL_HOSTS = {
+    "mini2": (
+        "BootFPGASoC",
+        ["KuiperRelease", "MassStorageDevice", "NetworkService", "RawSerialPort"]
+        + ["USBSDMuxDevice", "VesyncOutlet", "XilinxDeviceJTAG", "XilinxVivadoTool"],
+        "soc-sdmux",
+    ),
+    "bq": (
+        "BootFPGASoCTFTP",
+        ["HomeAssistantOutlet", "TFTPServerResource"] + _KUIPER + _JTAG[2:],
+        "soc-tftp",
+    ),
+    "nemo": (
+        "BootFPGASoCTFTP",
+        ["HomeAssistantOutlet", "TFTPServerResource"] + _KUIPER + _JTAG[2:],
+        "soc-tftp",
+    ),
+    "nuc": ("BootFabric", ["VesyncOutlet"] + _JTAG, "fabric-jtag"),
+    "tron": ("BootZynqMPJTAG", ["HomeAssistantOutlet", "KuiperRelease"] + _JTAG, "zynqmp-jtag"),
+}
+
+
+@pytest.mark.parametrize("host", REAL_HOSTS)
+def test_guess_setup_real_hosts(host):
+    strategy, classes, want = REAL_HOSTS[host]
+    assert guess_setup(set(classes), strategy, ALL_SETUPS, CONFIGS) == want
+
+
+def test_guess_setup_needs_matching_strategy():
+    # mini2's classes satisfy several templates, but only the tagged strategy's setups count
+    _, classes, _ = REAL_HOSTS["mini2"]
+    assert guess_setup(set(classes), "BootFPGASoCSSH", ALL_SETUPS, CONFIGS) == "soc-ssh"
+    assert guess_setup(set(classes), "BootNope", ALL_SETUPS, CONFIGS) is None
+    assert guess_setup(set(classes), None, ALL_SETUPS, CONFIGS) is None
+
+
+def test_guess_setup_most_resources_then_slug():
+    classes = set(REAL_HOSTS["mini2"][1])
+    two = [
+        {"slug": "soc-ssh", "template": "soc-ssh", "boot_strategy": "X"},
+        {"slug": "soc-sdmux", "template": "soc-sdmux", "boot_strategy": "X"},
+    ]
+    assert guess_setup(classes, "X", two, CONFIGS) == "soc-sdmux"  # 4 resources beat 3
+    tie = [
+        {"slug": "soc-tftp", "template": "soc-tftp", "boot_strategy": "X"},
+        {"slug": "fabric-jtag", "template": "fabric-jtag", "boot_strategy": "X"},
+    ]
+    assert guess_setup(classes | {"TFTPServerResource"}, "X", tie, CONFIGS) == "soc-tftp"  # 5 vs 4
+    tie = [
+        {"slug": "b", "template": "rpi-ssh", "boot_strategy": "X"},
+        {"slug": "a", "template": "soc-selmap", "boot_strategy": "X"},
+    ]
+    assert guess_setup(classes, "X", tie, CONFIGS) == "a"  # same resources: lowest slug
+
+
+def test_guess_setup_none_when_template_not_covered():
+    # a template resource (the SD mux) is missing from the deployed classes
+    assert guess_setup({"NetworkService", "RawSerialPort"}, "BootFPGASoC", SETUPS, CONFIGS) is None
     assert guess_setup({"XilinxDeviceJTAG"}, "BootFPGASoC", SETUPS, CONFIGS) is None
     assert guess_setup(set(), "BootFPGASoC", SETUPS, CONFIGS) is None
 
