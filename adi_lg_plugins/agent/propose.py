@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from adi_lg_plugins.agent.deployed import DeployedConfig
-from adi_lg_plugins.agent.redact import redact
+from adi_lg_plugins.agent.redact import SECRET_KEY, redact
 from adi_lg_plugins.tools.netbox.discover import HostHardware
 from adi_lg_plugins.tools.netbox.provision import template_resources
 
@@ -107,12 +107,16 @@ def _adopt(board, spec, res, place, setups, host_device, configs_dir, hardware) 
         fields["state"] = "active" if guess else "unmanaged"
     if host_device:
         fields["exporter_host"] = host_device
-    extra = {k: v for k, v in tags.items() if k not in _NOT_EXTRA_TAGS}
+    # A secret never belongs in NetBox Board fields (and redaction would leave "<redacted>").
+    extra = {
+        k: v for k, v in tags.items() if k not in _NOT_EXTRA_TAGS and not SECRET_KEY.search(str(k))
+    }
     if extra:
         fields["extra_tags"] = extra
 
     jtag = res.get("XilinxDeviceJTAG") or {}
     tvars = {k: jtag[k] for k in ("root_target", "microblaze_target") if k in jtag}
+    tvars = {k: v for k, v in tvars.items() if not SECRET_KEY.search(k)}
     vivado = (res.get("XilinxVivadoTool") or {}).get("vivado_path")
     if vivado and vivado != getattr(hardware, "vivado_path", None):
         tvars["vivado_path"] = vivado
@@ -245,6 +249,8 @@ def proposals_for(
             ip = ipaddress.ip_address(address.strip())
         except ValueError:
             ip = None  # a hostname: NetBox needs an address
+        if ip is not None and ip.version != 4:
+            ip = None  # apply compares primary_ip4 against a v4 `before`
         target = spec.get("target_ip")
         if ip is not None and str(ip) != target:
             out.append(

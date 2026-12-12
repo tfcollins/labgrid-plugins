@@ -245,3 +245,25 @@ def test_ops_pass_netbox_validator(full, sparse):
     assert {p.kind for p in applicable} >= {"adopt", "set-field", "set-serial-path", "set-ip"}
     for p in applicable:
         assert mod.validate_ops(p.ops) == [], p.kind
+
+
+def test_secret_keys_never_reach_board_fields(sparse):
+    cfg = sdmux_config()
+    cfg.groups["ZCU102_AD9081"]["XilinxDeviceJTAG"] = {
+        "cls": "XilinxDeviceJTAG",
+        "root_target": 1,
+        "api_token": "x",
+    }
+    props = run(sparse, cfg, tags={**TAGS, "api_token": "x", "my-secret": "y"})
+    [adopt] = by_kind(props, "adopt")
+    assert adopt.applicable
+    f = adopt.ops[0]["fields"]
+    assert f["extra_tags"] == {"hdl-config": "m8_l4_vcxo122p88"}
+    assert f["template_vars"] == {"root_target": 1}
+    assert "<redacted>" not in json.dumps(adopt.payload())
+
+
+def test_ipv6_address_gives_no_set_ip(full):
+    cfg = sdmux_config()
+    cfg.groups["ZCU102_AD9081"]["NetworkService"]["address"] = "fd00::99"
+    assert by_kind(run(full, cfg), "set-ip") == []
