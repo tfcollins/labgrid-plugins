@@ -290,7 +290,7 @@ export default function BoardHealth() {
             Board Health
           </Heading>
           <Text fontSize="sm" color="text.secondary">
-            Automated boot sanity verification with golden boot files and scheduled fleet checks.
+              Verify booted hardware and schedule fleet health checks.
           </Text>
         </Box>
         <HStack spacing={3}>
@@ -362,7 +362,7 @@ export default function BoardHealth() {
                       <Th>Daughter Board</Th>
                       <Th>Carrier</Th>
                       <Th>Strategy</Th>
-                      <Th>Golden Boot Image</Th>
+                        <Th>Boot</Th>
                       <Th>Health Status</Th>
                       <Th>Last Checked</Th>
                       <Th>DUT IP</Th>
@@ -381,9 +381,18 @@ export default function BoardHealth() {
                             {p.boot_strategy || "—"}
                           </Td>
                           <Td>
-                            <Badge variant="subtle" colorScheme="gray">
-                              {p.last_run?.image || p.default_image || "(default)"}
-                            </Badge>
+                            <VStack align="start" spacing={1}>
+                              <Badge variant="subtle" colorScheme="gray">
+                                {p.boot_source === "preloaded-sd"
+                                  ? "Existing SD image"
+                                  : p.last_run?.image || p.default_image || "Strategy default"}
+                              </Badge>
+                              {p.last_run?.boot_model && (
+                                <Text fontSize="xs" color="text.secondary">
+                                  {p.last_run.boot_model}
+                                </Text>
+                              )}
+                            </VStack>
                           </Td>
                           <Td>
                             <Badge colorScheme={STATUS_COLOR_SCHEME[status]}>
@@ -724,11 +733,38 @@ export default function BoardHealth() {
                   </Box>
                   <Box>
                     <Text fontSize="xs" color="text.secondary">IIOD Reachable</Text>
-                    <Badge colorScheme={selectedRun.iiod_reachable ? "green" : "red"}>
-                      {selectedRun.iiod_reachable ? "YES" : "NO"}
-                    </Badge>
+                    {selectedRun.ip_address ? (
+                      <Badge colorScheme={selectedRun.iiod_reachable ? "green" : "red"}>
+                        {selectedRun.iiod_reachable ? "YES" : "NO"}
+                      </Badge>
+                    ) : (
+                      <Text>—</Text>
+                    )}
                   </Box>
                 </SimpleGrid>
+
+                  {(selectedRun.boot_source || selectedRun.boot_model || selectedRun.uname) && (
+                    <VStack align="stretch" spacing={2} overflowWrap="anywhere">
+                      {selectedRun.boot_source === "preloaded-sd" && (
+                        <Box>
+                          <Text fontSize="xs" color="text.secondary">Boot source</Text>
+                          <Text>Existing SD image</Text>
+                        </Box>
+                      )}
+                      {selectedRun.boot_model && (
+                        <Box>
+                          <Text fontSize="xs" color="text.secondary">Booted model</Text>
+                          <Text>{selectedRun.boot_model}</Text>
+                        </Box>
+                      )}
+                      {selectedRun.uname && (
+                        <Box>
+                          <Text fontSize="xs" color="text.secondary">Kernel</Text>
+                          <Text>{selectedRun.uname}</Text>
+                        </Box>
+                      )}
+                    </VStack>
+                  )}
 
                 {selectedRun.drivers && selectedRun.drivers.length > 0 && (
                   <Box bg="purple.50" _dark={{ bg: "purple.900" }} p={3} borderRadius="md">
