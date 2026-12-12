@@ -1,0 +1,8 @@
+[Unit]
+Description=labgrid exporter mini2
+
+[Service]
+ExecStart=%h/.local/bin/labgrid-exporter -c 10.0.0.41:20408 -n mini2 %h/.config/labgrid/exporter.yaml
+
+[Install]
+WantedBy=default.target

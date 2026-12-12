@@ -1,5 +1,9 @@
 [Unit]
 Description=labgrid exporter
+After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/labgrid-exporter -c 10.0.0.41 -n lablp /etc/labgrid/exporter.yaml
+EnvironmentFile=/etc/default/labgrid-exporter
+EnvironmentFile=-/etc/default/labgrid-exporter.local
+ExecStart=/home/u/venv_lg/bin/labgrid-exporter -c ${LG_COORDINATOR} -n ${LG_EXPORTER_NAME} $LG_EXPORTER_EXTRA_ARGS ${LG_EXPORTER_YAML}
+Restart=on-failure

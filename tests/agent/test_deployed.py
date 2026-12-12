@@ -1,11 +1,21 @@
+import logging
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from adi_lg_plugins.agent.deployed import DeployedConfig, config_for_place, find_deployed
+from adi_lg_plugins.agent import deployed as deployed_mod
+from adi_lg_plugins.agent.deployed import (
+    DeployedConfig,
+    config_for_place,
+    find_deployed,
+    selectable,
+    systemctl_is_active,
+)
 from adi_lg_plugins.agent.redact import redact
 
 ROOT = str(Path(__file__).parent / "fake_host")
+MINI2 = str(Path(__file__).parent / "fake_host_mini2")
 
 
 @pytest.fixture(scope="module")
@@ -18,7 +28,8 @@ def by_path(deployed, suffix):
 
 
 def test_find_deployed_names_exporters(deployed):
-    assert by_path(deployed, "/etc/labgrid/exporter.yaml").exporter == "lablp"
+    # -n ${LG_EXPORTER_NAME} from EnvironmentFile=/etc/default/labgrid-exporter
+    assert by_path(deployed, "/etc/labgrid/exporter.yaml").exporter == "lablp.local"
     assert by_path(deployed, "/.config/labgrid/exporter.yaml").exporter == "hostname"
     assert by_path(deployed, "/etc/labgrid/broken.yaml").exporter is None
     assert by_path(deployed, "/etc/labgrid/exporter.yaml").path.startswith("/etc/")
@@ -59,14 +70,21 @@ def _place(name, exporter, group):
 
 def test_config_for_place_shared_exporter(deployed):
     shared = by_path(deployed, "/etc/labgrid/exporter.yaml")
-    assert config_for_place(_place("lablp", "lablp", "tlab"), deployed) == (shared, ["tlab"])
-    assert config_for_place(_place("vpk180", "lablp", "vpk180"), deployed) == (shared, ["vpk180"])
-    assert config_for_place(_place("x", "lablp", "*"), deployed) == (shared, ["tlab", "vpk180"])
+    assert config_for_place(_place("lablp", "lablp.local", "tlab"), deployed) == (shared, ["tlab"])
+    assert config_for_place(_place("vpk180", "lablp.local", "vpk180"), deployed) == (
+        shared,
+        ["vpk180"],
+    )
+    assert config_for_place(_place("x", "lablp.local", "*"), deployed) == (
+        shared,
+        ["tlab", "vpk180"],
+    )
 
 
 def test_config_for_place_none_when_other_exporter(deployed):
     assert config_for_place(_place("nemo", "nemo", "tlab"), deployed) is None
-    assert config_for_place(_place("lablp", "lablp", "nogroup"), deployed) is None
+    assert config_for_place(_place("lablp", "lablp.local", "nogroup"), deployed) is None
+    assert config_for_place(_place("lablp", "lablp", "tlab"), deployed) is None  # not the hostname
     assert config_for_place({"name": "empty", "matches": []}, deployed) is None
     assert config_for_place({"name": "empty"}, []) is None
 
@@ -127,3 +145,238 @@ def test_unit_forms(tmp_path, unit, name):
     root = _tree(tmp_path, "[Service]\n" + unit + "\n")
     (d,) = find_deployed(root, hostname="h")
     assert (d.path, d.exporter) == ("/etc/labgrid/e.yaml", name)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "ExecStart=/usr/bin/nice -n 10 /bin/labgrid-exporter /etc/labgrid/e.yaml",
+        "ExecStart=/usr/bin/nice -n10 /bin/labgrid-exporter -c c:1 /etc/labgrid/e.yaml",
+        "ExecStartPre=/bin/echo -n x\nExecStart=/bin/labgrid-exporter /etc/labgrid/e.yaml",
+        "ExecStart=/opt/labgrid-exporter/bin/run -n zz /etc/labgrid/e.yaml",
+    ],
+)
+def test_name_only_after_the_program(tmp_path, unit):
+    # M9: -n before labgrid-exporter (nice), on another line, or after a directory
+    # that is merely called labgrid-exporter is not the exporter name
+    root = _tree(tmp_path, "[Service]\n" + unit + "\n")
+    (d,) = find_deployed(root, hostname="h")
+    assert d.exporter == "h"
+
+
+@pytest.mark.parametrize(
+    "arg,name", [("-n %H-hdl-builder", "h.lan-hdl-builder"), ("--name=%l", "h"), ("-n %i", None)]
+)
+def test_host_specifiers(tmp_path, arg, name):
+    root = _tree(
+        tmp_path, f"[Service]\nExecStart=/bin/labgrid-exporter {arg} /etc/labgrid/e.yaml\n"
+    )
+    (d,) = find_deployed(root, hostname="h.lan")
+    assert d.exporter == name
+
+
+def test_template_specifier_name_is_unknown(tmp_path):
+    root = _tree(tmp_path, "[Service]\nExecStart=/bin/labgrid-exporter -n %i /etc/labgrid/e.yaml\n")
+    (d,) = find_deployed(root, hostname="h")
+    assert d.exporter is None
+
+
+def _env_tree(tmp_path, unit_lines, env_text=None):
+    root = _tree(tmp_path, "[Service]\n" + "\n".join(unit_lines) + "\n")
+    if env_text is not None:
+        (tmp_path / "etc/default").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "etc/default/lg").write_text(env_text)
+    return root
+
+
+@pytest.mark.parametrize(
+    "lines,env,name",
+    [
+        # ${VAR} and $VAR, quoted values, comments, a missing optional (-) file
+        (
+            [
+                "EnvironmentFile=-/etc/default/missing",
+                "EnvironmentFile=/etc/default/lg",
+                "ExecStart=/v/bin/labgrid-exporter -n ${N} $EXTRA ${Y}",
+            ],
+            "# c\n\nN='a.local'\nEXTRA=--hostname a.local\nY=\"/etc/labgrid/e.yaml\"\n",
+            "a.local",
+        ),
+        (
+            ["EnvironmentFile=/etc/default/lg", "ExecStart=/v/bin/labgrid-exporter -n $N ${Y}"],
+            "N=b\nY=/etc/labgrid/e.yaml\n",
+            "b",
+        ),
+        # Environment= then EnvironmentFile= (the file wins, as in systemd)
+        (
+            [
+                'Environment="N=fromunit" Y=/etc/labgrid/e.yaml',
+                "EnvironmentFile=/etc/default/lg",
+                "ExecStart=/v/bin/labgrid-exporter --name=${N} ${Y}",
+            ],
+            "N=fromfile\n",
+            "fromfile",
+        ),
+        # every file read, the variable unset: systemd passes "", labgrid uses the hostname
+        (
+            [
+                "EnvironmentFile=/etc/default/lg",
+                "ExecStart=/v/bin/labgrid-exporter -n ${N} /etc/labgrid/e.yaml",
+            ],
+            "OTHER=1\n",
+            "h",
+        ),
+        # a required env file that is missing: the name cannot be known
+        (
+            [
+                "EnvironmentFile=/etc/default/nope",
+                "ExecStart=/v/bin/labgrid-exporter -n ${N} /etc/labgrid/e.yaml",
+            ],
+            None,
+            None,
+        ),
+    ],
+)
+def test_environment_file_expansion(tmp_path, lines, env, name):
+    root = _env_tree(tmp_path, lines, env)
+    (d,) = find_deployed(root, hostname="h")
+    assert (d.path, d.exporter) == ("/etc/labgrid/e.yaml", name)
+
+
+def test_unreadable_environment_file_leaves_name_unknown(tmp_path, monkeypatch):
+    root = _env_tree(
+        tmp_path,
+        [
+            "EnvironmentFile=/etc/default/lg",
+            "ExecStart=/v/bin/labgrid-exporter -n ${N} /etc/labgrid/e.yaml",
+        ],
+        "N=x\n",
+    )
+    real_open = open
+
+    def guarded(path, *a, **k):
+        if str(path).endswith("/etc/default/lg"):
+            raise PermissionError(13, "denied")
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", guarded)
+    (d,) = find_deployed(root, hostname="h")
+    assert d.exporter is None
+
+
+def test_environment_file_values_never_leave(caplog):
+    caplog.set_level(logging.DEBUG)
+    got = find_deployed(ROOT, hostname="h")
+    assert "envsecret42" not in repr(got)
+    assert "envsecret42" not in caplog.text
+    assert "lablp.local" in repr(got)  # only the resulting exporter name
+
+
+def test_default_hostname_is_unshortened(monkeypatch):
+    # I2: a unit without -n is named like labgrid does it, gethostname() as is
+    monkeypatch.setattr(deployed_mod.socket, "gethostname", lambda: "mini2.lan")
+    user_cfg = by_path(find_deployed(ROOT), "/.config/labgrid/exporter.yaml")
+    assert user_cfg.exporter == "mini2.lan"
+
+
+# --- H2: which unit is running -------------------------------------------------------
+
+
+def test_mini2_prefers_the_active_user_unit():
+    calls = []
+
+    def is_active(unit, user_home):
+        calls.append((unit, user_home))
+        return user_home is not None  # the system unit is inactive, the user unit runs
+
+    got = find_deployed(MINI2, hostname="mini2", is_active=is_active)
+    stale = by_path(got, "/etc/labgrid/exporter.yaml")
+    live = by_path(got, "/home/u/.config/labgrid/exporter.yaml")
+    assert stale.exporter == live.exporter == "mini2"
+    assert (stale.active, live.active) == (False, True)
+    assert sorted(calls) == [
+        ("labgrid-exporter-mini2.service", "/home/u"),
+        ("labgrid-exporter.service", None),
+    ]
+    assert selectable(got) == [live]
+    place = {"name": "mini2", "matches": [{"exporter": "mini2", "group": "mini2"}]}
+    assert config_for_place(place, selectable(got)) == (live, ["mini2"])
+
+
+def test_activity_unknown_keeps_every_claim():
+    got = find_deployed(MINI2, hostname="mini2")  # root set: activity is unknown
+    assert all(d.active is None for d in got)
+    assert selectable(got) == got
+
+
+def test_selectable_rules():
+    def cfg(path, name, active):
+        return DeployedConfig(path, name, {}, None, active)
+
+    a, b = cfg("/a.yaml", "x", False), cfg("/b.yaml", "x", None)
+    lone = cfg("/c.yaml", "y", False)
+    unnamed = cfg("/d.yaml", None, False)
+    # a known-inactive claim loses to an unknown one; a lone inactive config stays
+    assert selectable([a, b, lone, unnamed]) == [b, lone, unnamed]
+    both_off = [cfg("/a.yaml", "x", False), cfg("/b.yaml", "x", False)]
+    assert selectable(both_off) == both_off
+
+
+class _Run:
+    def __init__(self, stdout="", returncode=0, exc=None):
+        self.stdout, self.returncode, self.exc = stdout, returncode, exc
+        self.calls = []
+
+    def __call__(self, cmd, **kw):
+        self.calls.append((cmd, kw))
+        if self.exc:
+            raise self.exc
+        return subprocess.CompletedProcess(cmd, self.returncode, self.stdout, "")
+
+
+def test_systemctl_is_active_system_unit(monkeypatch):
+    run = _Run("active\n")
+    monkeypatch.setattr(deployed_mod.subprocess, "run", run)
+    assert systemctl_is_active("labgrid-exporter.service", None) is True
+    assert run.calls[0][0] == ["systemctl", "is-active", "labgrid-exporter.service"]
+    run = _Run("inactive\n", returncode=3)
+    monkeypatch.setattr(deployed_mod.subprocess, "run", run)
+    assert systemctl_is_active("labgrid-exporter.service", None) is False
+
+
+def test_systemctl_is_active_user_unit_of_running_user(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        deployed_mod.pwd, "getpwuid", lambda uid: type("P", (), {"pw_dir": str(tmp_path)})
+    )
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    run = _Run("failed\n", returncode=3)
+    monkeypatch.setattr(deployed_mod.subprocess, "run", run)
+    assert systemctl_is_active("lg.service", str(tmp_path)) is False
+    cmd, kw = run.calls[0]
+    assert cmd == ["systemctl", "--user", "is-active", "lg.service"]
+    assert kw["env"]["XDG_RUNTIME_DIR"].startswith("/run/user/")
+
+
+def test_systemctl_is_active_other_user_is_not_asked(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        deployed_mod.pwd, "getpwuid", lambda uid: type("P", (), {"pw_dir": str(tmp_path)})
+    )
+    run = _Run("active\n")
+    monkeypatch.setattr(deployed_mod.subprocess, "run", run)
+    assert systemctl_is_active("lg.service", "/home/someone-else") is None
+    assert systemctl_is_active("lg@.service", None) is None  # a template
+    assert run.calls == []
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        _Run(""),  # e.g. "Failed to connect to bus" goes to stderr
+        _Run("unknown\n", returncode=4),
+        _Run(exc=FileNotFoundError("systemctl")),
+        _Run(exc=subprocess.TimeoutExpired("systemctl", 10)),
+    ],
+)
+def test_systemctl_is_active_unknown(monkeypatch, run):
+    monkeypatch.setattr(deployed_mod.subprocess, "run", run)
+    assert systemctl_is_active("labgrid-exporter.service", None) is None

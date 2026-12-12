@@ -17,9 +17,14 @@ CONFIGS = HERE.parents[1] / "exporter_configs"
 SPEC = json.loads((HERE / "board_spec_v1.json").read_text())
 GOLDEN = HERE / "agent_report_v1.json"
 
+# lablp-like: the exporter is lablp.local (EnvironmentFile), serving two places
 PLACES = [
-    {"name": "tlab", "tags": {}, "matches": [{"exporter": "lablp", "group": "tlab", "cls": "*"}]},
-    {"name": "vpk180", "tags": {}, "matches": [{"exporter": "lablp", "group": "vpk180"}]},
+    {
+        "name": "tlab",
+        "tags": {},
+        "matches": [{"exporter": "lablp.local", "group": "tlab", "cls": "*"}],
+    },
+    {"name": "vpk180", "tags": {}, "matches": [{"exporter": "lablp.local", "group": "vpk180"}]},
     {"name": "other", "tags": {}, "matches": [{"exporter": "elsewhere", "group": "x"}]},
 ]
 

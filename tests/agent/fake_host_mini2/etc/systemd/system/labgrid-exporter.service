@@ -1,0 +1,6 @@
+[Unit]
+Description=labgrid exporter (stale on mini2: the user unit runs instead)
+
+[Service]
+EnvironmentFile=/etc/default/labgrid-exporter
+ExecStart=/opt/venv/bin/labgrid-exporter -c ${LG_COORDINATOR} -n ${LG_EXPORTER_NAME} ${LG_EXPORTER_YAML}
