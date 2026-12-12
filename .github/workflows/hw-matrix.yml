@@ -260,7 +260,7 @@ jobs:
             echo 'available_nodes_coord=[]' >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          PLACES_OUT=$(timeout 30 labgrid-client -x "$COORDINATOR" places 2>&1 || true)
+          PLACES_OUT=$(timeout 30 labgrid-client -x "$COORDINATOR" places) || PLACES_OUT=""
           echo "--- places output ---" >&2
           echo "$PLACES_OUT" >&2
           echo "--- end places output ---" >&2
@@ -269,11 +269,8 @@ jobs:
           manifest = json.load(open(sys.argv[1]))
           raw = sys.argv[2]
           legs_filter = {x.strip() for x in sys.argv[3].split(",") if x.strip()}
-          places = {
-              line.strip()
-              for line in raw.splitlines()
-              if line.strip() and all(c.isalnum() or c in "-_" for c in line.strip())
-          }
+          # labgrid-client prints the place name followed by optional aliases and a comment.
+          places = {fields[0] for line in raw.splitlines() if (fields := line.split(maxsplit=1))}
           avail = [n for n in manifest if n["place"] in places]
           def keep(n, leg):
               entry_legs = set(n.get("legs", ["direct", "coord"]))
