@@ -45,6 +45,20 @@ def test_check_records_pass_on_matching_config(spec, rendered, place):
     assert {i.kind for i in out.items} == {"netbox", "config", "tags", "place", "catalog"}
 
 
+def test_extra_place_tags_are_one_drift_item(spec, rendered, place):
+    # M8: tags on the place that NetBox's spec doesn't hold; keys only, sorted
+    place["tags"]["zeta"] = "hunter2"
+    place["tags"]["alpha"] = "1"
+    deployed = DeployedConfig("p", "mini2", {"g": copy.deepcopy(rendered["ZCU102_AD9081"])})
+    out = checks.check_records(spec, rendered, deployed, ["g"], place, CATALOG)
+    (extra,) = [i for i in out.items if i.kind == "tags" and i.item == "extra"]
+    assert extra.status == "drift" and out.status == "drift"
+    assert extra.message == "place has tags the spec does not: alpha, zeta"
+    assert "hunter2" not in extra.message
+    out = checks.check_records(spec, rendered, deployed, ["g"], None, CATALOG)
+    assert not [i for i in out.items if i.item == "extra"]
+
+
 def test_check_records_sparse_spec(spec):
     spec["setup"] = None
     spec["missing"] = ["setup", "uart.serial_path"]

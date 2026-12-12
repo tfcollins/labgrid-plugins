@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -34,14 +35,18 @@ class FakeNetBox:
         self.specs = specs if specs is not None else {}
         self.boards = list(boards)
         self.fail_spec = set(fail_spec)
+        self.unavailable_spec = set()  # these spec fetches answer 5xx
         self.down = down
         self.reports = []
+        self.response = {"ok": True}
 
     def spec(self, name):
         if self.down:
             raise NetBoxUnavailable("netbox is down")
         if name in self.fail_spec:
             raise RuntimeError("boom with hunter2")
+        if name in self.unavailable_spec:
+            raise NetBoxUnavailable("NetBox answered 503")
         return copy.deepcopy(self.specs.get(name))
 
     def setups(self):
@@ -58,7 +63,7 @@ class FakeNetBox:
         if self.down:
             raise NetBoxUnavailable("netbox is down")
         self.reports.append(payload)
-        return {"ok": True}
+        return self.response
 
 
 def _cfg():
@@ -75,6 +80,8 @@ def _cfg():
 
 @pytest.fixture
 def env(monkeypatch):
+    monkeypatch.delenv("ADI_LG_API", raising=False)
+    monkeypatch.delenv("LG_API", raising=False)
     nb = FakeNetBox(specs={"tlab": SPEC, "vpk180": SPEC})
     monkeypatch.setattr(cycle, "make_client", lambda cfg: nb)
     monkeypatch.setattr(cycle, "discover_local", lambda root="": HostHardware())
@@ -114,14 +121,143 @@ def test_run_once_coordinator_down(env, monkeypatch):
     for name in ("list_places", "list_resources", "get_catalog"):
         monkeypatch.setattr(cycle.coordinator, name, down)
     env.boards = ["tlab"]
-    report = cycle.run_once(_cfg())
+    result = cycle.run_cycle(_cfg())
+    report = result.report
     assert _boards(report) == ["tlab"]
-    l1 = next(c for c in report["checks"] if c["level"] == 1)
-    by_kind = {i["kind"]: i["status"] for i in l1["items"]}
-    assert by_kind["place"] == by_kind["tags"] == by_kind["catalog"] == "unknown"
-    l2 = next(c for c in report["checks"] if c["level"] == 2)
-    assert {i["kind"]: i["status"] for i in l2["items"]}["coordinator"] == "unknown"
-    assert env.reports
+    assert sorted(c["level"] for c in report["checks"]) == [1, 2]
+    for c in report["checks"]:
+        assert c["status"] == "unknown"
+        assert c["items"] == [
+            {
+                "kind": "coordinator",
+                "item": "places",
+                "status": "unknown",
+                "message": "coordinator unreachable; records not compared",
+            }
+        ]
+    # no proposals: NetBox keeps the open ones of a board whose checks are all unknown
+    assert report["proposals"] == []
+    assert report["hardware"] and report["configs"]
+    assert env.reports == [report]
+    assert result.errors and "coord:8000" in result.errors[0]
+
+    monkeypatch.setattr(agent_cli.AgentConfig, "from_env", classmethod(lambda cls: _cfg()))
+    out = CliRunner().invoke(agent_cli.agent_group, ["once"])
+    assert out.exit_code == 2
+    errors = [line for line in out.output.splitlines() if line.startswith("ERROR")]
+    assert len(errors) == 1 and "coordinator unreachable" in errors[0]
+    assert len(env.reports) == 2  # posted from the CLI too
+
+
+def test_coordinator_reads_use_the_rest_base(env, monkeypatch):
+    # C1: LG_COORDINATOR is the gRPC address; the REST helpers get host:8000
+    seen = []
+    for name, value in (("list_places", PLACES), ("list_resources", []), ("get_catalog", {})):
+        monkeypatch.setattr(
+            cycle.coordinator,
+            name,
+            lambda api, value=value: seen.append(api) or copy.deepcopy(value),
+        )
+    cycle.run_once(_cfg(), dry_run=True)
+    assert seen == ["coord:8000"] * 3
+    seen.clear()
+    monkeypatch.setenv("ADI_LG_API", "http://api.lab:9000")
+    cycle.run_once(_cfg(), dry_run=True)
+    assert seen == ["http://api.lab:9000"] * 3
+
+
+def test_no_place_matches_this_hosts_exporters(env, monkeypatch):
+    # places read fine, configs name exporters, but nothing here is selected
+    monkeypatch.setattr(cycle.coordinator, "list_places", lambda api: [copy.deepcopy(PLACES[2])])
+    result = cycle.run_cycle(_cfg())
+    assert result.report["checks"] == [] and env.reports == [result.report]
+    assert result.errors and "no coordinator place" in result.errors[0]
+    monkeypatch.setattr(agent_cli.AgentConfig, "from_env", classmethod(lambda cls: _cfg()))
+    out = CliRunner().invoke(agent_cli.agent_group, ["once"])
+    assert out.exit_code == 2
+    assert len([line for line in out.output.splitlines() if line.startswith("ERROR")]) == 1
+
+
+def test_one_spec_fetch_5xx_makes_only_that_board_unknown(env):
+    env.unavailable_spec = {"vpk180"}
+    result = cycle.run_cycle(_cfg())
+    bad = [c for c in result.report["checks"] if c["board"] == "vpk180"]
+    assert [c["status"] for c in bad] == ["unknown", "unknown"]
+    assert "NetBoxUnavailable" in bad[0]["items"][0]["message"]
+    assert not [p for p in result.report["proposals"] if p["board"] == "vpk180"]
+    assert [c for c in result.report["checks"] if c["board"] == "tlab"]
+    assert env.reports == [result.report] and result.errors == []
+
+
+def test_every_spec_fetch_5xx_is_fatal(env, monkeypatch):
+    env.unavailable_spec = {"tlab", "vpk180"}
+    with pytest.raises(NetBoxUnavailable):
+        cycle.run_once(_cfg())
+    assert env.reports == []
+    monkeypatch.setattr(agent_cli.AgentConfig, "from_env", classmethod(lambda cls: _cfg()))
+    out = CliRunner().invoke(agent_cli.agent_group, ["once"])
+    assert out.exit_code == 1
+
+
+def test_render_crash_is_type_only(env, monkeypatch):
+    # M5: any exception from the renderer, not only RenderError
+    def crash(spec, hardware, configs_dir):
+        raise KeyError("hunter2")
+
+    monkeypatch.setattr(cycle, "render_spec", crash)
+    report = cycle.run_once(_cfg(), dry_run=True)
+    l1 = next(c for c in report["checks"] if c["board"] == "tlab" and c["level"] == 1)
+    config = [i for i in l1["items"] if i["kind"] == "config"]
+    assert config == [
+        {
+            "kind": "config",
+            "item": "config",
+            "status": "unknown",
+            "message": "the board spec could not be rendered (KeyError)",
+        }
+    ]
+    assert "hunter2" not in json.dumps(report)
+
+
+def test_ingest_response_is_logged_and_summarised(env, monkeypatch, caplog):
+    # I4: NetBox's answer (report.py ingest_report) is read, not dropped
+    env.response = {
+        "checks": 3,
+        "skipped": 1,
+        "proposals": {"created": 2, "updated": 0, "obsoleted": 1},
+        "errors": ["proposals[0] (tlab/abc): bad op", "proposals[1] (tlab/def): bad op"],
+    }
+    result = cycle.run_cycle(_cfg())
+    assert result.response == env.response
+    warning = [r.getMessage() for r in caplog.records if "rejected part" in r.getMessage()]
+    assert warning == [
+        "NetBox rejected part of the report: 2 errors (first: proposals[0] (tlab/abc): bad op), "
+        "1 checks skipped"
+    ]
+    monkeypatch.setattr(agent_cli.AgentConfig, "from_env", classmethod(lambda cls: _cfg()))
+    out = CliRunner().invoke(agent_cli.agent_group, ["once"])
+    assert out.exit_code == 0
+    assert "NetBox stored 3 checks, skipped 1, 2 errors, created 2, updated 0, obsoleted 1" in (
+        out.output
+    )
+
+
+def test_summary_tolerates_empty_answer(env, monkeypatch):
+    env.response = {}
+    monkeypatch.setattr(agent_cli.AgentConfig, "from_env", classmethod(lambda cls: _cfg()))
+    out = CliRunner().invoke(agent_cli.agent_group, ["once"])
+    assert out.exit_code == 0 and out.output.startswith("posted report for lablp:")
+
+
+def test_unit_without_name_uses_full_hostname(env, monkeypatch):
+    # I2: labgrid names an exporter without -n after the unshortened hostname
+    monkeypatch.setattr(cycle.socket, "gethostname", lambda: "lablp.lan")
+    report = cycle.run_once(_cfg(), dry_run=True)
+    user = next(
+        c for c in report["configs"] if c["path"].endswith("/.config/labgrid/exporter.yaml")
+    )
+    assert user["exporter"] == "lablp.lan"
+    assert report["host"] == "lablp"
 
 
 def test_run_once_netbox_down(env, monkeypatch):
@@ -139,7 +275,7 @@ def test_cli_netbox_error_exits_1(env, monkeypatch):
     def bad(cfg, dry_run=False):
         raise NetBoxError(403, "forbidden")
 
-    monkeypatch.setattr(agent_cli, "run_once", bad)
+    monkeypatch.setattr(agent_cli, "run_cycle", bad)
     monkeypatch.setattr(agent_cli.AgentConfig, "from_env", classmethod(lambda cls: _cfg()))
     result = CliRunner().invoke(agent_cli.agent_group, ["once"])
     assert result.exit_code == 1
@@ -202,6 +338,10 @@ def test_agent_config_from_env(monkeypatch, tmp_path):
     monkeypatch.delenv("AGENT_HOST_DEVICE", raising=False)
     cfg = cycle.AgentConfig.from_env()
     assert (cfg.host, cfg.host_device, cfg.exporter_configs_dir) == ("h1", "h1", tmp_path)
+    monkeypatch.delenv("AGENT_HOST")
+    monkeypatch.setattr(cycle.socket, "gethostname", lambda: "box.lan")
+    cfg = cycle.AgentConfig.from_env()
+    assert (cfg.host, cfg.exporter_hostname) == ("box", None)  # short host; full exporter name
     monkeypatch.delenv("NETBOX_URL")
     with pytest.raises(SystemExit):
         cycle.AgentConfig.from_env()
@@ -362,10 +502,62 @@ def test_redact_recurses_into_tuples():
     assert redact({"a": ({"password": "x"}, "y")}) == {"a": [{"password": "<redacted>"}, "y"]}
 
 
-def test_client_refuses_foreign_next_link(monkeypatch):
-    page = {"results": [], "next": "http://evil.example/p2"}
-    monkeypatch.setattr(
-        clients.urllib.request, "urlopen", lambda req, timeout=None, context=None: _Resp(page)
+def _paged(monkeypatch, pages):
+    seen = []
+
+    def fake(req, timeout=None, context=None):
+        seen.append(req)
+        return _Resp(pages[req.full_url])
+
+    monkeypatch.setattr(clients.urllib.request, "urlopen", fake)
+    return seen
+
+
+def test_client_next_link_stays_on_base(monkeypatch):
+    # M12: a proxy may put another scheme/host in "next"; only its path and query are used,
+    # so the token only ever goes to the configured base
+    seen = _paged(
+        monkeypatch,
+        {
+            "http://nb/api/plugins/dut/setups/": {
+                "results": [{"slug": "a"}],
+                "next": "https://evil.example:8443/api/plugins/dut/setups/?limit=50&offset=50",
+            },
+            "http://nb/api/plugins/dut/setups/?limit=50&offset=50": {
+                "results": [{"slug": "b"}],
+                "next": None,
+            },
+        },
+    )
+    c = clients.NetBoxAgentClient("http://nb", "secret")
+    assert [s["slug"] for s in c.setups()] == ["a", "b"]
+    assert [r.full_url for r in seen][1] == "http://nb/api/plugins/dut/setups/?limit=50&offset=50"
+    assert all(urllib.parse.urlsplit(r.full_url).netloc == "nb" for r in seen)
+
+
+def test_client_next_link_with_base_path(monkeypatch):
+    seen = _paged(
+        monkeypatch,
+        {
+            "https://h/netbox/api/plugins/dut/setups/": {
+                "results": [],
+                "next": "http://h/netbox/api/plugins/dut/setups/?offset=1",  # BASE_PATH kept
+            },
+            "https://h/netbox/api/plugins/dut/setups/?offset=1": {
+                "results": [],
+                "next": "http://h/api/plugins/dut/setups/?offset=2",  # proxy stripped it
+            },
+            "https://h/netbox/api/plugins/dut/setups/?offset=2": {"results": [], "next": None},
+        },
+    )
+    clients.NetBoxAgentClient("https://h/netbox/", "t").setups()
+    assert len(seen) == 3
+
+
+def test_client_pagination_loop_is_refused(monkeypatch):
+    _paged(
+        monkeypatch,
+        {"http://nb/api/plugins/dut/setups/": {"results": [], "next": "/api/plugins/dut/setups/"}},
     )
     with pytest.raises(NetBoxError):
         clients.NetBoxAgentClient("http://nb", "t").setups()

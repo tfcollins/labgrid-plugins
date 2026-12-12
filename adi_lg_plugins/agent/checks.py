@@ -105,9 +105,10 @@ def _compare_class(cls: str, want: list[dict], have: list[dict]) -> Item:
     return Item("config", cls, DRIFT, f"differs in {', '.join(keys)}")
 
 
-def _check_config(rendered, deployed, groups) -> list[Item]:
+def _check_config(rendered, deployed, groups, render_error: str | None = None) -> list[Item]:
     if rendered is None:
-        return [Item("config", "config", UNKNOWN, "the board spec could not be rendered")]
+        why = f" ({render_error})" if render_error else ""
+        return [Item("config", "config", UNKNOWN, f"the board spec could not be rendered{why}")]
     if deployed is None:
         return [
             Item("config", "config", UNKNOWN, "no exporter config on this host serves the place")
@@ -156,6 +157,12 @@ def _check_tags(spec: dict, place: dict | None, places_known: bool) -> list[Item
             )
         else:
             items.append(Item("tags", k, PASS, "place tag matches the board spec"))
+    extra = sorted(str(k) for k in actual if k not in expected)
+    if extra:
+        # keys only: a tag value is free text set on the coordinator
+        items.append(
+            Item("tags", "extra", DRIFT, f"place has tags the spec does not: {', '.join(extra)}")
+        )
     return items or [Item("tags", "tags", PASS, "the spec implies no tags")]
 
 
@@ -202,11 +209,13 @@ def check_records(
     place: dict | None,
     catalog: dict | None,
     places_known: bool = True,
+    render_error: str | None = None,
 ) -> Outcome:
     """Level 1: NetBox, the rendered exporter config, the place and the catalog agree.
 
     ``places_known`` is False when the coordinator could not be asked, so a missing
-    place is ``unknown`` rather than ``drift``.
+    place is ``unknown`` rather than ``drift``. ``render_error`` is the type name of an
+    exception the renderer raised, shown in the config item.
     """
     items: list[Item] = []
     missing = spec.get("missing") or []
@@ -216,7 +225,7 @@ def check_records(
         items.append(
             Item("netbox", "missing", PASS, "NetBox has every field and connection the setup needs")
         )
-    items += _check_config(rendered, deployed, groups)
+    items += _check_config(rendered, deployed, groups, render_error)
     items += _check_tags(spec, place, places_known)
     items.append(_check_place(spec, place, places_known))
     items.append(_check_catalog(spec, catalog))

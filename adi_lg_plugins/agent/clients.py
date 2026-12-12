@@ -67,18 +67,29 @@ class NetBoxAgentClient:
                 return {}
             raise NetBoxUnavailable("NetBox sent a response that is not JSON") from None
 
-    def _same_origin(self, url: str) -> bool:
-        a, b = urllib.parse.urlsplit(url), urllib.parse.urlsplit(self.base)
-        return (a.scheme, a.netloc) == (b.scheme, b.netloc)
+    def _next_url(self, link: str) -> str:
+        """The next page on *our* NetBox: only the link's path and query are used.
+
+        NetBox behind a proxy may write its own scheme/host into ``next``; the token must
+        only ever go to ``self.base``. When the link's path already holds the base path
+        (NetBox's BASE_PATH), it is not added twice.
+        """
+        nxt, base = urllib.parse.urlsplit(link), urllib.parse.urlsplit(self.base)
+        prefix = base.path.rstrip("/")
+        path = nxt.path if not prefix or nxt.path.startswith(prefix + "/") else prefix + nxt.path
+        return urllib.parse.urlunsplit((base.scheme, base.netloc, path, nxt.query, ""))
 
     def _all(self, url: str) -> list[dict]:
         out: list[dict] = []
+        seen: set[str] = set()
         while url:
+            if url in seen:
+                raise NetBoxError(0, "pagination loops back to a page already read")
+            seen.add(url)
             page = self._request(url)
             out += page["results"]
-            url = page.get("next")
-            if url and not self._same_origin(url):
-                raise NetBoxError(0, "refusing to follow a pagination link to another host")
+            link = page.get("next")
+            url = self._next_url(link) if link else None
         return out
 
     def spec(self, name: str) -> dict | None:
