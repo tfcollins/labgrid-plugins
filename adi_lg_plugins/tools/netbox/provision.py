@@ -181,6 +181,35 @@ def template_field_defaults(template_path: Path) -> dict[str, object]:
     return defaults
 
 
+def render_text(template_path: Path, context: dict, *, sandboxed: bool = False) -> str:
+    """Render the template to text (no validation, nothing written).
+
+    ``sandboxed`` renders in jinja2's sandbox, for templates this process does
+    not trust to run code (the report-only agent). Raises ``RuntimeError`` for a
+    missing template field or an unknown ``include``.
+    """
+    jinja2 = _require_jinja2()
+    if sandboxed:
+        import jinja2.sandbox
+
+        env_class = jinja2.sandbox.SandboxedEnvironment
+    else:
+        env_class = jinja2.Environment
+
+    # A file loader so templates can `{% include "power/<type>.yaml" %}`, the same
+    # way labgrid-exporter resolves includes relative to the config file.
+    env = env_class(
+        loader=jinja2.FileSystemLoader(str(template_path.parent)),
+        undefined=jinja2.StrictUndefined,
+    )
+    try:
+        return env.get_template(template_path.name).render(**{"env": _ExporterEnv(), **context})
+    except jinja2.UndefinedError as e:
+        raise RuntimeError(f"template {template_path.name} is missing a required field: {e}") from e
+    except jinja2.TemplateNotFound as e:
+        raise RuntimeError(f"template {template_path.name}: unknown power type ({e.name})") from e
+
+
 def render_and_validate(
     template_path: Path, context: dict, exporter_configs_dir: Path
 ) -> tuple[Path, list[str]]:
@@ -193,20 +222,7 @@ def render_and_validate(
     so they're read back from the actual rendered YAML rather than guessed
     from the template's filename.
     """
-    jinja2 = _require_jinja2()
-
-    # A file loader so templates can `{% include "power/<type>.yaml" %}`, the same
-    # way labgrid-exporter resolves includes relative to the config file.
-    env = jinja2.Environment(
-        loader=jinja2.FileSystemLoader(str(template_path.parent)),
-        undefined=jinja2.StrictUndefined,
-    )
-    try:
-        rendered = env.get_template(template_path.name).render(**{"env": _ExporterEnv(), **context})
-    except jinja2.UndefinedError as e:
-        raise RuntimeError(f"template {template_path.name} is missing a required field: {e}") from e
-    except jinja2.TemplateNotFound as e:
-        raise RuntimeError(f"template {template_path.name}: unknown power type ({e.name})") from e
+    rendered = render_text(template_path, context)
 
     out_dir = Path(tempfile.mkdtemp(prefix="adi-lg-netbox-"))
     out_path = out_dir / template_path.name

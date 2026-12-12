@@ -1,0 +1,84 @@
+{
+  "spec_version": 1,
+  "board": "zcu102-1",
+  "device_id": 7,
+  "state": "active",
+  "setup": {
+    "slug": "soc-sdmux-adrv9009",
+    "template": "soc-sdmux.yaml.j2",
+    "boot_strategy": "soc-sdmux",
+    "required": [
+      "power",
+      "uart",
+      "sd",
+      "ethernet"
+    ],
+    "defaults": {
+      "timeout": 30
+    }
+  },
+  "exporter_host": "lab-pc",
+  "carrier": "zcu102",
+  "chip": "adrv9009",
+  "target_ip": "10.0.0.50",
+  "connections": {
+    "power": [
+      {
+        "dut_port": "Power 1",
+        "device": "pdu-1",
+        "device_id": 11,
+        "outlet": "Outlet 3",
+        "settings": {
+          "model": "homeassistant",
+          "entity": "switch.zcu102"
+        }
+      }
+    ],
+    "uart": {
+      "dut_port": "Console",
+      "device": "lab-pc",
+      "port": "ttyUSB0",
+      "port_id": 401,
+      "serial_path": "/dev/serial/by-id/usb-FTDI-if00"
+    },
+    "jtag": {
+      "dut_port": "JTAG",
+      "device": "lab-pc",
+      "port": "jtag0",
+      "port_id": 402,
+      "serial_path": "/dev/serial/by-id/usb-jtag-if01"
+    },
+    "sd": {
+      "dut_port": "SD",
+      "device": "sdmux-1",
+      "device_id": 13,
+      "serial": "SN123",
+      "settings": {
+        "sdmux_path": "/dev/usb-sd-mux/id-0",
+        "boot_partition": "1"
+      }
+    },
+    "ethernet": [
+      {
+        "port": "eth0",
+        "far": "switch"
+      }
+    ]
+  },
+  "template_vars": {
+    "kernel": "zynqmp-zcu102-rev10-adrv9009.dtb"
+  },
+  "boot_files": {
+    "BOOT.BIN": "releases/BOOT.BIN"
+  },
+  "tags": {
+    "hdl-config": "m8_l4",
+    "boot-strategy": "soc-sdmux",
+    "carrier": "zcu102",
+    "daughter-board": "adrv9009",
+    "runner": "zcu102-1",
+    "board-location": "lab-a"
+  },
+  "missing": [],
+  "hash": "sha256:66265bc8ae79cfab07f8c5ed7ce3f3b391cb8cdb748f45989843ceca56a334ab"
+}
