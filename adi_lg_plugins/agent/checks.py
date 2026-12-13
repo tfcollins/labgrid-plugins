@@ -283,7 +283,15 @@ def check_hardware(
         if path and path not in links:
             items.append(Item("jtag", port, FAIL, f"{path} is not on the host"))
         elif not hardware.jtag:
-            items.append(Item("jtag", port, FAIL, "no JTAG cable is on the host"))
+            # Not FAIL: on-board probes only enumerate while the board is powered.
+            items.append(
+                Item(
+                    "jtag",
+                    port,
+                    UNKNOWN,
+                    "no JTAG cable is on the host (on-board probes appear only while the board is on)",
+                )
+            )
         else:
             items.append(Item("jtag", port, PASS, "a JTAG cable is on the host"))
 
