@@ -183,9 +183,21 @@ def test_check_hardware_jtag(spec):
     assert _status(checks.check_hardware(spec, _hw(spec), RES, "mini2", ["g"]), "jtag", "JTAG") == [
         "pass"
     ]
-    assert _status(
-        checks.check_hardware(spec, _hw(spec, jtag=False), RES, "mini2", ["g"]), "jtag", "JTAG"
-    ) == ["fail"]
+
+
+def test_check_hardware_jtag_absent_is_unknown(spec):
+    # On-board probes (ZC706, ZCU102, VCU118) only enumerate while the board is powered, and
+    # labgrid leaves boards off between jobs: an absent cable is not evidence of a fault.
+    spec["connections"]["jtag"] = {"dut_port": "JTAG", "device": "d"}
+    out = checks.check_hardware(spec, _hw(spec, jtag=False), RES, "mini2", ["g"])
+    assert _status(out, "jtag", "JTAG") == ["unknown"]
+    assert out.status != "drift"
+
+
+def test_check_hardware_jtag_missing_serial_path_still_fails(spec):
+    spec["connections"]["jtag"] = {"dut_port": "JTAG", "device": "d", "serial_path": "/dev/nope"}
+    out = checks.check_hardware(spec, _hw(spec, jtag=False), RES, "mini2", ["g"])
+    assert _status(out, "jtag", "JTAG") == ["fail"]
 
 
 def test_check_hardware_coordinator_down_is_unknown(spec):
