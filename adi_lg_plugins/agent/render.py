@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-from adi_lg_plugins.agent.redact import redact
+from adi_lg_plugins.agent.redact import redact as _redact
 from adi_lg_plugins.hw_ci.power import POWER_TYPES
 from adi_lg_plugins.tools.netbox import client, provision
 from adi_lg_plugins.tools.netbox.discover import HostHardware
@@ -78,9 +78,17 @@ def _template_path(spec: dict, exporter_configs_dir: Path) -> Path:
 
 
 def render_spec(
-    spec: dict, hardware: HostHardware | None, exporter_configs_dir: Path
+    spec: dict,
+    hardware: HostHardware | None,
+    exporter_configs_dir: Path,
+    redact: bool = True,
 ) -> dict[str, dict]:
-    """The exporter groups the spec describes, redacted. Raises :class:`RenderError`."""
+    """The exporter groups the spec describes. Raises :class:`RenderError`.
+
+    Secret-keyed values are replaced by ``<redacted>`` unless ``redact`` is false (the
+    ``agent render`` command, whose output goes to the operator; credentials are only
+    ever ``{{ env["VAR"] }}`` references in a rendered spec, never values).
+    """
     path = _template_path(spec, exporter_configs_dir)
     try:
         text = provision.render_text(path, template_context(spec, hardware), sandboxed=True)
@@ -94,7 +102,7 @@ def render_spec(
         raise RenderError(f"rendered {path.name} is not YAML: {type(e).__name__}") from e
     if not isinstance(data, dict):
         raise RenderError(f"rendered {path.name} is not a mapping of groups")
-    return {str(g): redact(r) for g, r in data.items() if isinstance(r, dict)}
+    return {str(g): (_redact(r) if redact else r) for g, r in data.items() if isinstance(r, dict)}
 
 
 def expected_tags(spec: dict) -> dict[str, str]:
