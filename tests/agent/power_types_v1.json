@@ -10,14 +10,16 @@
           "prompt": "PDU hostname or IP",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "outlet",
           "prompt": "Outlet number",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -31,14 +33,16 @@
           "prompt": "PDU hostname or IP",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "outlet",
           "prompt": "Outlet number",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -52,14 +56,16 @@
           "prompt": "udev ID_PATH of the USB device",
           "kind": "match",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "index",
           "prompt": "Relay number",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -73,14 +79,16 @@
           "prompt": "Device hostname or IP",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "index",
           "prompt": "Relay number",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -94,7 +102,8 @@
           "prompt": "GPIO number",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -108,14 +117,16 @@
           "prompt": "udev ID_PATH of the GPIO chip",
           "kind": "match",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "pin",
           "prompt": "Pin on that chip",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -129,14 +140,16 @@
           "prompt": "udev ID_PATH of the USB device",
           "kind": "match",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "index",
           "prompt": "Relay number",
           "kind": "int",
           "default": "1",
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -150,7 +163,8 @@
           "prompt": "Home Assistant entity_id, e.g. switch.lab_outlet_1",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         }
       ],
       "env": [
@@ -167,28 +181,32 @@
           "prompt": "URL to send the on/off request to",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "body_asserted",
           "prompt": "Request body to switch on",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "body_deasserted",
           "prompt": "Request body to switch off",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "method",
           "prompt": "HTTP method",
           "kind": "str",
           "default": "PUT",
-          "choices": null
+          "choices": null,
+          "scope": "device"
         }
       ],
       "env": []
@@ -202,14 +220,16 @@
           "prompt": "Kasa device hostname or IP",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "outlets",
           "prompt": "Strip socket(s): index or alias, comma-separated (blank = all / single plug)",
           "kind": "str",
           "default": "",
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": [
@@ -226,7 +246,8 @@
           "prompt": "LAA identity",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         }
       ],
       "env": []
@@ -240,21 +261,24 @@
           "prompt": "IOBus server host:port",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "node",
           "prompt": "IOBus node name",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "pin",
           "prompt": "Pin name, e.g. OUT0",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -268,14 +292,16 @@
           "prompt": "Device hostname or IP",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "coil",
           "prompt": "Coil number",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -319,21 +345,24 @@
             "tinycontrol_tcpdu",
             "tplink",
             "ubus"
-          ]
+          ],
+          "scope": "device"
         },
         {
           "param": "host",
           "prompt": "PDU hostname, IP, or URL",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "index",
           "prompt": "Outlet index",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -347,14 +376,16 @@
           "prompt": "OWFS server hostname or IP",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "path",
           "prompt": "1-Wire path, e.g. 29.7D6913000000/PIO.0",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -368,21 +399,24 @@
           "prompt": "PDUDaemon hostname or IP",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "pdu",
           "prompt": "PDU name in PDUDaemon",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "index",
           "prompt": "Outlet index",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -396,14 +430,16 @@
           "prompt": "Supply hostname or IP",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "channels",
           "prompt": "Output channel(s), comma-separated, e.g. 1,2",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -417,21 +453,24 @@
           "prompt": "udev ID_PATH of the USB device",
           "kind": "match",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "driver",
           "prompt": "sigrok driver, e.g. korad-kaxxxxp",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "channel_group",
           "prompt": "Channel group (blank = default)",
           "kind": "str",
           "default": "",
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -445,14 +484,16 @@
           "prompt": "udev ID_PATH of the USB device",
           "kind": "match",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "index",
           "prompt": "Socket number (0-based)",
           "kind": "int",
           "default": "0",
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -466,28 +507,32 @@
           "prompt": "MQTT broker hostname or IP",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "avail_topic",
           "prompt": "Availability topic, e.g. tele/plug1/LWT",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "power_topic",
           "prompt": "Command topic, e.g. cmnd/plug1/POWER",
           "kind": "str",
           "default": "",
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "status_topic",
           "prompt": "Status topic, e.g. stat/plug1/POWER",
           "kind": "str",
           "default": "",
-          "choices": null
+          "choices": null,
+          "scope": "device"
         }
       ],
       "env": [
@@ -504,14 +549,16 @@
           "prompt": "udev ID_PATH of the hub",
           "kind": "match",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "index",
           "prompt": "Hub port number",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -525,7 +572,8 @@
           "prompt": "VeSync outlet name(s), comma-separated",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         }
       ],
       "env": [
@@ -542,14 +590,16 @@
           "prompt": "Device hostname or IP",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "coil",
           "prompt": "Relay number",
           "kind": "int",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
@@ -563,14 +613,16 @@
           "prompt": "YKUSH serial number",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "device"
         },
         {
           "param": "index",
           "prompt": "Port number (1-3)",
           "kind": "str",
           "default": null,
-          "choices": null
+          "choices": null,
+          "scope": "outlet"
         }
       ],
       "env": []
