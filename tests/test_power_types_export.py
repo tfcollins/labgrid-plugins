@@ -6,6 +6,7 @@ from click.testing import CliRunner
 
 from adi_lg_plugins.hw_ci import power
 from adi_lg_plugins.tools.cli import cli
+from adi_lg_plugins.tools.netbox.cli import power_types_export
 
 CONTRACT = Path(__file__).parent / "agent" / "power_types_v1.json"
 CONTRACT_LABGRID = "26.0.1"  # the labgrid the contract was generated with
@@ -58,3 +59,14 @@ def test_power_types_export_matches_contract_unpinned():
     result = CliRunner().invoke(cli, ["netbox", "power-types", "--json"])
     assert result.exit_code == 0, result.output
     assert result.output == CONTRACT.read_text().rstrip("\n") + "\n"
+
+
+def test_fields_carry_their_scope_and_board_fields_are_left_out():
+    data = power_types_export()
+    for t in data["types"]:
+        power_type = power.POWER_TYPES[t["key"]]
+        assert {f["param"]: f["scope"] for f in t["fields"]} == {
+            f.param: f.scope for f in power_type.fields if f.scope != "board"
+        }
+        outlet = [f["param"] for f in t["fields"] if f["scope"] == "outlet"]
+        assert outlet == ([power_type.outlet_field.param] if power_type.outlet_field else [])

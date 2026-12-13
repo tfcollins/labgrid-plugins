@@ -82,7 +82,10 @@ def power_types_export() -> dict:
 
     Types with nothing to export (manual) are left out; dynamic ``choices`` are resolved
     from the installed labgrid into a list of names; ``env`` holds credential variable
-    names only, never values.
+    names only, never values. Each field's ``scope`` is ``device`` (stored in the power
+    device's ``labgrid_power``) or ``outlet`` (the NetBox outlet's name, as
+    ``add-hardware`` records it and ``client.outlet_answer`` reads it back); board-scope
+    fields are left out.
     """
     types = []
     for key in sorted(power_types.POWER_TYPES):
@@ -96,6 +99,7 @@ def power_types_export() -> dict:
                 "kind": f.kind,
                 "default": f.default,
                 "choices": list(power_types.choices_for(f.choices)) if f.choices else None,
+                "scope": f.scope,
             }
             for f in power.fields
             if f.scope != "board"

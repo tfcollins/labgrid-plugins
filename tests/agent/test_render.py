@@ -127,3 +127,31 @@ def test_expected_tags_without_power_settings(spec):
 def test_golden_file_identical_to_netbox_dut():
     theirs = Path(os.environ["NETBOX_DUT_REPO"]) / "tests/contract/board_spec_v1.json"
     assert GOLDEN.read_bytes() == theirs.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("settings", "outlet", "cls", "param", "value"),
+    [
+        # A plug netbox-dut's add-board wizard creates: device fields in labgrid_power, the
+        # outlet answer only in the name of the plug's single NetBox outlet.
+        ({"type": "apc", "address": "pdu1"}, "5", "APCOutlet", "outlet", 5),
+        ({"type": "sispm", "match": "pci-0000:00:14.0-usb-0:2"}, "0", "SiSPMPowerPort", "index", 0),
+        # blank outlet answer: the outlet is named "1" and read back as the whole plug
+        ({"type": "kasa", "host": "plug1"}, "1", "KasaOutlet", "outlets", None),
+    ],
+)
+def test_wizard_made_plug_renders_its_outlet_from_the_outlet_name(
+    spec, settings, outlet, cls, param, value
+):
+    spec["connections"]["power"] = [
+        {
+            "dut_port": "PWR",
+            "device": "p",
+            "device_id": 1,
+            "outlet": outlet,
+            "outlets": 1,
+            "settings": settings,
+        }
+    ]
+    resource = render.render_spec(spec, None, CONFIGS)["ZCU102_AD9081"][cls]
+    assert resource[param] == value
