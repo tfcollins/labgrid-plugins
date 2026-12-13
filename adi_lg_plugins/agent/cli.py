@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import shlex
+import socket
 
 import click
 import yaml
@@ -95,13 +97,20 @@ def _needed_env(spec: dict) -> list[str]:
 @click.option(
     "--place-commands",
     is_flag=True,
-    help="Also print the labgrid-client commands that create the coordinator place.",
+    help="Print only the labgrid-client commands that create the coordinator place.",
 )
-def render(board: str, place_commands: bool):
+@click.option(
+    "--exporter",
+    default=None,
+    help="The exporter's name on the coordinator (labgrid-exporter -n); "
+    "defaults to this host's name.",
+)
+def render(board: str, place_commands: bool, exporter: str | None):
     """Print the exporter config NetBox's spec for BOARD implies.
 
     Credentials stay environment references (``{{ env["VAR"] }}``); the variables the
-    exporter needs are listed after the YAML. Exits 1 with one line on any error.
+    exporter needs are listed after the YAML. With --place-commands only the shell
+    commands are printed, so the output can be run as is. Exits 1 with one line on any error.
     """
     try:
         cfg = AgentConfig.from_env()
@@ -118,18 +127,20 @@ def render(board: str, place_commands: bool):
     except RenderError as e:
         raise _fail(f"cannot render {board}: {e}") from e
     except (ValueError, RuntimeError, OSError) as e:
-        raise _fail(
-            f"{type(e).__name__}: {str(e).splitlines()[0][:150] if str(e) else ''}".rstrip(": ")
-        ) from e
-    click.echo(yaml.safe_dump(groups, sort_keys=False).rstrip())
-    env = _needed_env(spec)
-    if env:
-        click.echo(f"# needs env: {', '.join(env)}")
-    if place_commands:
-        click.echo(f"labgrid-client -p {board} create")
-        for group in groups:
-            click.echo(f"labgrid-client -p {board} add-match '*/{group}/*'")
-        tags = expected_tags(spec)
-        if tags:
-            pairs = " ".join(f"{k}={v}" for k, v in tags.items())
-            click.echo(f"labgrid-client -p {board} set-tags {pairs}")
+        lines = str(e).splitlines()
+        raise _fail(f"{type(e).__name__}: {lines[0][:150]}" if lines else type(e).__name__) from e
+    if not place_commands:
+        click.echo(yaml.safe_dump(groups, sort_keys=False).rstrip())
+        env = _needed_env(spec)
+        if env:
+            click.echo(f"# needs env: {', '.join(env)}")
+        return
+    place = f"labgrid-client -p {shlex.quote(board)}"
+    name = exporter or socket.gethostname()
+    click.echo(f"{place} create")
+    for group in groups:
+        click.echo(f"{place} add-match {shlex.quote(f'{name}/{group}/*')}")
+    tags = expected_tags(spec)
+    if tags:
+        pairs = " ".join(shlex.quote(f"{k}={v}") for k, v in tags.items())
+        click.echo(f"{place} set-tags {pairs}")

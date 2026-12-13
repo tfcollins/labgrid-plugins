@@ -60,15 +60,26 @@ def test_render_prints_yaml_with_env_placeholders(env):
     assert "# needs env: HOMEASSISTANT_URL, HOMEASSISTANT_TOKEN" in result.output
 
 
-def test_render_place_commands(env):
+def test_render_place_commands(env, monkeypatch):
+    monkeypatch.setattr(agent_cli.socket, "gethostname", lambda: "lablp.local")
     result = _render("mini2", "--place-commands")
     assert result.exit_code == 0, result.output
     lines = result.output.splitlines()
+    assert all(ln.startswith("labgrid-client -p mini2 ") for ln in lines)  # only commands
+    assert "{{" not in result.output and "needs env" not in result.output
     assert "labgrid-client -p mini2 create" in lines
-    assert "labgrid-client -p mini2 add-match '*/ZCU102_AD9081/*'" in lines
-    tags = next(ln for ln in lines if ln.startswith("labgrid-client -p mini2 set-tags "))
+    assert "labgrid-client -p mini2 add-match 'lablp.local/ZCU102_AD9081/*'" in lines
+    tags = next(ln for ln in lines if " set-tags " in ln)
     assert "carrier=zcu102" in tags and "daughter-board=ad9081" in tags
     assert "sekrit-token" not in result.output
+
+
+def test_render_place_commands_exporter_option_and_quoting(env):
+    env.specs["mini2"]["tags"]["board-location"] = "back room; rm -rf /"
+    result = _render("mini2", "--place-commands", "--exporter", "bq")
+    assert result.exit_code == 0, result.output
+    assert "add-match 'bq/ZCU102_AD9081/*'" in result.output
+    assert "'board-location=back room; rm -rf /'" in result.output
 
 
 def test_render_unknown_board_exits_1(env):

@@ -1,12 +1,14 @@
 import json
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from adi_lg_plugins.hw_ci import power
 from adi_lg_plugins.tools.cli import cli
 
 CONTRACT = Path(__file__).parent / "agent" / "power_types_v1.json"
+CONTRACT_LABGRID = "26.0.1"  # the labgrid the contract was generated with
 
 
 def _run(monkeypatch, contract_choices=True):
@@ -37,3 +39,22 @@ def test_choices_are_resolved_lists_of_names():
     assert all(isinstance(c, str) and len(c) > 1 for c in models["choices"])
     assert models["choices"] == power.choices_for("network_power_models")
     assert "manual" not in {t["key"] for t in data["types"]}
+
+
+def _labgrid_version():
+    from importlib import metadata
+
+    try:
+        return metadata.version("labgrid")
+    except metadata.PackageNotFoundError:
+        return None
+
+
+@pytest.mark.skipif(
+    _labgrid_version() != CONTRACT_LABGRID,
+    reason=f"contract was generated with labgrid {CONTRACT_LABGRID}",
+)
+def test_power_types_export_matches_contract_unpinned():
+    result = CliRunner().invoke(cli, ["netbox", "power-types", "--json"])
+    assert result.exit_code == 0, result.output
+    assert result.output == CONTRACT.read_text().rstrip("\n") + "\n"
