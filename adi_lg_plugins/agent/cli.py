@@ -6,9 +6,15 @@ import json
 import logging
 
 import click
+import yaml
 
+from adi_lg_plugins.agent import cycle as _cycle
 from adi_lg_plugins.agent.clients import NetBoxError, NetBoxUnavailable
 from adi_lg_plugins.agent.cycle import AgentConfig, run_cycle
+from adi_lg_plugins.agent.render import RenderError, expected_tags, render_spec
+from adi_lg_plugins.hw_ci.power import POWER_TYPES
+from adi_lg_plugins.tools.netbox import client as _nbclient
+from adi_lg_plugins.tools.netbox.discover import discover_local
 
 
 @click.group("agent")
@@ -68,3 +74,62 @@ def once(dry_run: bool):
     if result.errors:
         click.echo(f"ERROR {'; '.join(result.errors)}")
         raise SystemExit(2)
+
+
+def _fail(message: str) -> SystemExit:
+    click.echo(message)
+    return SystemExit(1)
+
+
+def _needed_env(spec: dict) -> list[str]:
+    """Credential variable names of the board's power type (names only)."""
+    power = ((spec.get("connections") or {}).get("power") or [{}])[0]
+    found = _nbclient.power_answers(power.get("settings"))
+    if not found:
+        return []
+    return [c.env for c in POWER_TYPES[found[0]].credentials]
+
+
+@agent_group.command("render")
+@click.argument("board")
+@click.option(
+    "--place-commands",
+    is_flag=True,
+    help="Also print the labgrid-client commands that create the coordinator place.",
+)
+def render(board: str, place_commands: bool):
+    """Print the exporter config NetBox's spec for BOARD implies.
+
+    Credentials stay environment references (``{{ env["VAR"] }}``); the variables the
+    exporter needs are listed after the YAML. Exits 1 with one line on any error.
+    """
+    try:
+        cfg = AgentConfig.from_env()
+        spec = _cycle.make_client(cfg).spec(board)
+        if spec is None:
+            raise _fail(f"NetBox has no device named {board}")
+        groups = render_spec(spec, discover_local(cfg.root), cfg.exporter_configs_dir, redact=False)
+    except SystemExit:
+        raise
+    except NetBoxUnavailable as e:
+        raise _fail(f"NetBox unavailable: {e}") from e
+    except NetBoxError as e:
+        raise _fail(f"NetBox refused the request: {e}") from e
+    except RenderError as e:
+        raise _fail(f"cannot render {board}: {e}") from e
+    except (ValueError, RuntimeError, OSError) as e:
+        raise _fail(
+            f"{type(e).__name__}: {str(e).splitlines()[0][:150] if str(e) else ''}".rstrip(": ")
+        ) from e
+    click.echo(yaml.safe_dump(groups, sort_keys=False).rstrip())
+    env = _needed_env(spec)
+    if env:
+        click.echo(f"# needs env: {', '.join(env)}")
+    if place_commands:
+        click.echo(f"labgrid-client -p {board} create")
+        for group in groups:
+            click.echo(f"labgrid-client -p {board} add-match '*/{group}/*'")
+        tags = expected_tags(spec)
+        if tags:
+            pairs = " ".join(f"{k}={v}" for k, v in tags.items())
+            click.echo(f"labgrid-client -p {board} set-tags {pairs}")

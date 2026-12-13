@@ -13,6 +13,7 @@ for prerequisites.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections import Counter, defaultdict
@@ -74,6 +75,47 @@ _PROGRESS = {"exporter": "exporter running", "netbox": "NetBox device done", "pl
 @click.group(name="netbox")
 def netbox_group():
     """NetBox inventory integration for labgrid lab hardware."""
+
+
+def power_types_export() -> dict:
+    """The power types netbox-dut offers in its add-board wizard (contract ``v`` 1).
+
+    Types with nothing to export (manual) are left out; dynamic ``choices`` are resolved
+    from the installed labgrid into a list of names; ``env`` holds credential variable
+    names only, never values.
+    """
+    types = []
+    for key in sorted(power_types.POWER_TYPES):
+        power = power_types.POWER_TYPES[key]
+        if power.exporter_cls is None:
+            continue
+        fields = [
+            {
+                "param": f.param,
+                "prompt": f.prompt,
+                "kind": f.kind,
+                "default": f.default,
+                "choices": list(power_types.choices_for(f.choices)) if f.choices else None,
+            }
+            for f in power.fields
+            if f.scope != "board"
+        ]
+        types.append(
+            {
+                "key": power.key,
+                "label": power.label,
+                "fields": fields,
+                "env": [c.env for c in power.credentials],
+            }
+        )
+    return {"v": 1, "types": types}
+
+
+@netbox_group.command("power-types")
+@click.option("--json", "as_json", is_flag=True, help="Print JSON (the only format today).")
+def power_types_cmd(as_json: bool):
+    """Print the power types as JSON, for netbox-dut's data/power_types.json."""
+    click.echo(json.dumps(power_types_export(), indent=2))
 
 
 def _discover_templates(exporter_configs_dir: Path) -> dict[str, Path]:
