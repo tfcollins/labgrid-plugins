@@ -3,6 +3,7 @@
   "board": "mini2",
   "device_id": 42,
   "state": "active",
+  "managed": false,
   "setup": {
     "slug": "soc-sdmux",
     "template": "soc-sdmux",
@@ -87,5 +88,5 @@
     "kuiper_devicetree": "release:zynqmp-zcu102-rev10-ad9081/m8_l4/m8_l4_vcxo122p88/system.dtb",
     "kuiper_kernel": "release:zynqmp-common/Image"
   },
-  "hash": "sha256:ec63eeb682a7aebd7a479cabc7b13ab3f771f7460a3a0abb7ac1edb0c233735a"
+  "hash": "sha256:904aa1096990e43e6146781a5eddfe3da8032fbc92440df77ca202723faa1ef7"
 }

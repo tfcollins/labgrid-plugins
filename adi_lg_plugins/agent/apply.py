@@ -291,6 +291,17 @@ def _single_group(body: str) -> str | None:
     return str(next(iter(data)))
 
 
+def in_sync(board: str, body: str, *, state: AgentState, host: HostOps) -> bool:
+    """Whether ``body`` runs: recorded as applied, on disk, and the board's unit active.
+
+    The same test :func:`apply_board` makes before changing anything (read-only).
+    """
+    if state.applied(board) != body_hash(body):
+        return False
+    current = host.read(config_path(board))
+    return current is not None and file_body(current) == body and host.unit_active(unit_name(board))
+
+
 class _Failed(Exception):
     """A step did not succeed; the message is a fixed phrase."""
 
@@ -611,6 +622,9 @@ def switch_board(
             "the last switch of this config failed; retried when the rendered config changes",
             running,
         )
+    if hand.user_unit:
+        # the agent's sudo rule covers system units only, and a user manager is per login
+        return ApplyResult(board, FAILED, "hand exporter runs as a user unit", running)
     if not hand.unit:
         return ApplyResult(board, FAILED, "no unit runs the hand file", running)
     if hand.active is not True:

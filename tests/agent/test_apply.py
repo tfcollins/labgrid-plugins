@@ -383,6 +383,7 @@ def test_systemctl_failure_rolls_back(spec, tmp_path):
 
 
 def test_rollback_restart_failure_is_reported(spec, tmp_path, caplog):
+    caplog.set_level(logging.DEBUG, logger="adi_lg_plugins")  # others quiet it at import
     old = make_body(spec)
     host, state = deployed(spec, old, tmp_path)
     old_text = host.files[PATH]
@@ -441,7 +442,7 @@ def test_failed_new_board_stops_and_disables_unit(spec, tmp_path):
     [("host", "write_atomic"), ("coord", "resources_ready"), ("coord", "set_tags")],
 )
 def test_exception_mid_apply_still_releases(spec, tmp_path, caplog, where):
-    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger="adi_lg_plugins")
     old = make_body(spec)
     host, state = deployed(spec, old, tmp_path)
     old_text = host.files[PATH]
@@ -631,6 +632,7 @@ def test_body_without_single_group_fails_without_changes(spec, tmp_path):
 
 
 def test_coordinator_error_before_acquire_is_pending(spec, tmp_path, caplog):
+    caplog.set_level(logging.DEBUG, logger="adi_lg_plugins")  # others quiet it at import
     old = make_body(spec)
     host, state = deployed(spec, old, tmp_path)
     coord = FakeCoord(existing_place())
@@ -643,7 +645,7 @@ def test_coordinator_error_before_acquire_is_pending(spec, tmp_path, caplog):
 
 
 def test_change_log_names_only(spec, tmp_path, caplog):
-    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger="adi_lg_plugins")
     old = make_body(spec)
     host, state = deployed(spec, old, tmp_path)
     coord = FakeCoord(existing_place())

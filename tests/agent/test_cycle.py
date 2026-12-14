@@ -18,6 +18,7 @@ ROOT = str(HERE / "fake_host")
 CONFIGS = HERE.parents[1] / "exporter_configs"
 SPEC = json.loads((HERE / "board_spec_v1.json").read_text())
 GOLDEN = HERE / "agent_report_v1.json"
+GOLDEN_V2 = HERE / "agent_report_v2.json"
 
 # lablp-like: the exporter is lablp.local (EnvironmentFile), serving two places
 PLACES = [
@@ -99,9 +100,10 @@ def _boards(report):
 def test_run_once_builds_golden_shape(env):
     env.specs = {"tlab": SPEC}  # vpk180 has no NetBox device: a missing-device proposal
     report = cycle.run_once(_cfg())
-    golden = json.loads(GOLDEN.read_text())
+    golden = json.loads(GOLDEN_V2.read_text())
     assert list(report) == list(golden)
-    assert report["report_version"] == 1
+    assert report["report_version"] == 2
+    assert report["applies"] == []  # no board here is managed
     assert report["host"] == "lablp"
     assert set(report["hardware"]) == set(golden["hardware"])
     assert set(report["configs"][0]) == set(golden["configs"][0]) == {"path", "exporter", "groups"}
@@ -343,7 +345,7 @@ def test_boards_for_host_added_and_places_unknown_logged(env, monkeypatch):
 
 def test_dry_run_does_not_post(env):
     report = cycle.run_once(_cfg(), dry_run=True)
-    assert report["report_version"] == 1
+    assert report["report_version"] == 2
     assert env.reports == []
 
 

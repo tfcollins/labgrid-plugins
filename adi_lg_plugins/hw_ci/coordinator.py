@@ -321,6 +321,54 @@ def add_match(
     )
 
 
+def delete_match(
+    api: str,
+    cookie: str,
+    name: str,
+    pattern: str,
+    rename: str | None = None,
+    *,
+    timeout: float = 15.0,
+) -> None:
+    """DELETE /api/places/{name}/matches: remove one match (pattern and rename as added)."""
+    _write_json(
+        api,
+        f"/places/{name}/matches",
+        "DELETE",
+        cookie,
+        {"pattern": pattern, "rename": rename},
+        timeout=timeout,
+    )
+
+
+def acquire_place(api: str, cookie: str, name: str, *, timeout: float = 15.0) -> bool:
+    """POST /api/places/{name}/acquire as the logged-in user.
+
+    False when someone else holds the place (the API answers 409); other failures raise.
+    The API records the logged-in user as the holder (``acquired_username`` on the place).
+    """
+    url = f"{_api_url(api)}/api/places/{name}/acquire"
+    req = urllib.request.Request(
+        url,
+        data=b"{}",
+        method="POST",
+        headers={"Content-Type": "application/json", "Cookie": cookie},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+            r.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 409:
+            return False
+        raise RuntimeError(f"POST {url} failed: {e.code}") from e
+    return True
+
+
+def release_place(api: str, cookie: str, name: str, *, timeout: float = 15.0) -> None:
+    """POST /api/places/{name}/release (never forced: only the holder can release)."""
+    _write_json(api, f"/places/{name}/release", "POST", cookie, {}, timeout=timeout)
+
+
 def set_place_tags(
     api: str, cookie: str, name: str, tags: dict[str, str], *, timeout: float = 15.0
 ) -> None:

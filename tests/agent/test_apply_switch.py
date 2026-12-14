@@ -327,6 +327,19 @@ def test_switch_without_hand_unit_fails(spec, state):
     assert host.changes() == [] and coord.calls == []
 
 
+def test_switch_user_unit_hand_exporter_is_not_switched(spec, state):
+    """R13: a hand exporter run by a systemd user unit (mini2) is never switched."""
+    host, coord = single_host()
+    data = yaml.safe_load(B_GROUP)
+    hand = DeployedConfig(
+        HAND, HOST_EXPORTER, {g: {} for g in data}, None, True, "lg-mini2.service", True
+    )
+    result = switch(spec, make_body(spec), state, host, coord, hand=hand)
+    assert (result.status, result.message) == ("failed", "hand exporter runs as a user unit")
+    assert host.changes() == [] and coord.calls == []
+    assert state.boards == {}
+
+
 def test_switch_failed_hash_is_not_retried(spec, state):
     host, coord = single_host()
     body = make_body(spec)
@@ -337,7 +350,7 @@ def test_switch_failed_hash_is_not_retried(spec, state):
 
 
 def test_switch_logs_no_values(spec, state, caplog):
-    caplog.set_level(logging.DEBUG)
+    caplog.set_level(logging.DEBUG, logger="adi_lg_plugins")
     host, coord = single_host()
     coord.raise_on["set_matches"] = RuntimeError("10.0.0.157 s3cret")
     switch(spec, make_body(spec, password="s3cret"), state, host, coord)
