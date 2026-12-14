@@ -434,10 +434,10 @@ def test_fill_never_proposes_secret_keyed_values(full):
         },
     )
     prop = _fill(run(full, cfg))
-    assert (
-        "token" not in json.dumps(prop.ops)
-        and "x" not in prop.ops[0]["fields"]["template_vars"].values()
-    )
+    assert "token" not in json.dumps(prop.ops)
+    assert "planted-secret-value" not in json.dumps(prop.ops)
+    assert "planted-secret-value" not in json.dumps(prop.payload())
+    assert "planted-secret-value" not in json.dumps([prop.summary, prop.found, prop.netbox])
 
 
 @pytest.mark.skipif(not os.environ.get("NETBOX_DUT_REPO"), reason="NETBOX_DUT_REPO not set")
