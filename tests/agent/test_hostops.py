@@ -113,6 +113,14 @@ def test_systemctl_argv_is_exactly_what_sudoers_allows(host, system):
 def test_systemctl_refuses_other_units_and_verbs(host, system):
     with pytest.raises(ValueError):
         host.systemctl("restart", "sshd.service")
+    for glob_unit in (
+        "labgrid-exporter@*.service",
+        "labgrid-exporter@a?b.service",
+        "labgrid-exporter@[ab].service",
+        "labgrid-exporter@a\\x2fb.service",
+    ):
+        with pytest.raises(ValueError):
+            host.systemctl("stop", glob_unit)
     with pytest.raises(ValueError):
         host.systemctl("mask", UNIT)
     assert system.calls == []
@@ -376,3 +384,17 @@ def test_resources_ready_survives_a_failed_read(monkeypatch):
     api.resources = flaky
     api.install(monkeypatch)
     assert adapter(clock=clock).resources_ready("dut-b", "G", timeout=60) is True
+
+
+def test_apply_lock_is_exclusive_and_under_the_base_dir(host, tmp_path):
+    with host.apply_lock() as first:
+        assert first is True
+        assert (tmp_path / "var/lib/labgrid/agent.lock").exists()
+        other = SystemHostOps(str(tmp_path))
+        with other.apply_lock() as second:
+            assert second is False
+    with SystemHostOps(str(tmp_path)).apply_lock() as again:
+        assert again is True
+    custom = SystemHostOps(str(tmp_path), base_dir="/srv/lg", lock_name="x.lock")
+    with custom.apply_lock() as ok:
+        assert ok and (tmp_path / "srv/lg/x.lock").exists()

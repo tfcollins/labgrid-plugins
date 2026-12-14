@@ -12,6 +12,8 @@ a command's output or an exception message: only fixed phrases, unit names and r
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import logging
 import os
 import subprocess
@@ -28,6 +30,7 @@ log = logging.getLogger(__name__)
 
 LABGRID_DIR = "/var/lib/labgrid"
 HAND_HELPER = "/usr/local/sbin/adi-lg-hand-file"
+LOCK_NAME = "agent.lock"  # in the base dir: one apply step at a time on this host
 UNIT_PREFIX = "labgrid-exporter"
 VERBS = ("enable", "disable", "start", "stop", "restart")
 COMMAND_TIMEOUT = 120.0
@@ -49,6 +52,7 @@ class SystemHostOps:
         *,
         base_dir: str = LABGRID_DIR,
         helper: str = HAND_HELPER,
+        lock_name: str = LOCK_NAME,
         runner: Runner = subprocess.run,
         clock: Callable[[], float] = time.monotonic,
         timeout: float = COMMAND_TIMEOUT,
@@ -56,6 +60,7 @@ class SystemHostOps:
         self.root = root.rstrip("/")
         self.base_dir = base_dir.rstrip("/")
         self.helper = helper
+        self.lock_name = lock_name
         self.runner = runner
         self.clock = clock
         self.timeout = timeout
@@ -99,6 +104,25 @@ class SystemHostOps:
     def move(self, src: str, dst: str) -> None:
         os.rename(self._own(src), self._own(dst))  # FileNotFoundError when src is missing
 
+    @contextlib.contextmanager
+    def apply_lock(self):
+        """Hold ``<base dir>/agent.lock`` (non-blocking ``flock``); yields False when busy."""
+        path = self._local(f"{self.base_dir}/{self.lock_name}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
     # --- systemd -------------------------------------------------------------------------
 
     def _run(self, argv: list[str], text_in: str | None = None) -> subprocess.CompletedProcess:
@@ -113,7 +137,11 @@ class SystemHostOps:
 
     def systemctl(self, action: str, unit: str) -> bool:
         """``sudo -n systemctl <action> <unit>``; True when it exited 0."""
-        if action not in VERBS or not unit.startswith(UNIT_PREFIX) or "/" in unit:
+        if (
+            action not in VERBS
+            or not unit.startswith(UNIT_PREFIX)
+            or any(c in unit for c in "/*?[\\")
+        ):
             raise ValueError("the agent only enables, starts, stops and disables exporter units")
         if action in ("start", "restart"):
             self._restarted[unit] = int(self.clock() * 1_000_000)

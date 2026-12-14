@@ -578,3 +578,93 @@ def test_cli_summary_counts_applies(new_board, monkeypatch):
     assert out.output.startswith("posted report for mini2:")
     assert "applies: in_sync 1" in out.output
     assert PASSWORD not in out.output
+
+
+# --- fix round 1: names, state file, lock ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad", ["*", "a?b", "a[b]", "x/y", "-x", "a b", "mini2.handmade", "b.prev"]
+)
+def test_unusable_board_name_is_refused(new_board, bad):
+    rig = new_board
+    spec = rig.spec(managed=True, board=bad)
+    rig.nb.specs = {bad: spec}
+    rig.nb.boards = [bad]
+    result = rig.run()
+    assert [(a["board"], a["status"], a["message"]) for a in _applies(result)] == [
+        (bad, "failed", "board name is not usable")
+    ]
+    assert rig.system.sudo_calls() == [] and rig.coord.calls == [] and rig.logins == []
+    assert not (rig.root / STATE).exists()
+
+
+def test_unusable_name_does_not_stop_a_good_board(new_board):
+    rig = new_board
+    good = rig.spec(managed=True)
+    rig.nb.specs["*"] = dict(good, board="*")
+    rig.nb.boards = ["*", BOARD]
+    statuses = {a["board"]: a["status"] for a in _applies(rig.run())}
+    assert statuses == {"*": "failed", BOARD: "in_sync"}
+    assert all("*" not in arg for call in rig.system.sudo_calls() for arg in call)
+
+
+def test_corrupt_state_file_still_reports(hand_board):
+    rig = hand_board
+    rig.spec(managed=True)
+    (rig.root / STATE).write_text("{not json")
+    before = snapshot(rig.root)
+    result = rig.run()
+    assert [(a["status"], a["message"]) for a in _applies(result)] == [
+        ("pending", "agent state unreadable")
+    ]
+    assert any(e.startswith("agent state unreadable (JSONDecodeError)") for e in result.errors)
+    assert rig.nb.reports == [result.report] and result.report["checks"]
+    assert rig.system.sudo_calls() == [] and rig.coord.calls == [] and rig.logins == []
+    assert snapshot(rig.root) == before
+
+
+def test_busy_lock_applies_nothing(hand_board):
+    import fcntl
+
+    rig = hand_board
+    rig.spec(managed=True)
+    lock = rig.root / "var/lib/labgrid/agent.lock"
+    with open(lock, "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # another run is applying
+        before = snapshot(rig.root)
+        result = rig.run()
+        assert [(a["status"], a["message"]) for a in _applies(result)] == [
+            ("pending", "another agent run is applying")
+        ]
+        # logging in changes nothing; no release, acquire or host command while it is busy
+        assert rig.system.sudo_calls() == [] and rig.coord.calls == []
+        assert snapshot(rig.root) == before
+        assert rig.nb.reports == [result.report]
+    # released by the other run: the next run applies
+    assert [a["status"] for a in _applies(rig.run())] == ["in_sync"]
+
+
+def test_the_lock_is_held_for_the_whole_apply_step(new_board, monkeypatch):
+    import fcntl
+
+    rig = new_board
+    rig.spec(managed=True)
+    lock = rig.root / "var/lib/labgrid/agent.lock"
+    seen = []
+    real = cycle._apply_boards
+
+    def probe(*a, **k):
+        with open(lock) as other:
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                seen.append("free")
+            except BlockingIOError:
+                seen.append("held")
+        return real(*a, **k)
+
+    monkeypatch.setattr(cycle, "_apply_boards", probe)
+    rig.run()
+    assert seen == ["held"]
+    with open(lock) as other:  # released afterwards
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)

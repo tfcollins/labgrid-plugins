@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+import re
 import socket
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -502,41 +503,113 @@ def _release_stale_holds(cfg, coord, places, ours: set[str]) -> None:
             log.warning("releasing %s failed (%s)", p["name"], type(e).__name__)
 
 
+# netbox-dut's BOARD_NAME_RE (netbox_dut/onboard/rules.py), matched whole. A name becomes a
+# file name, a systemd instance name, an exporter name and a place URL segment, so anything
+# else (glob characters, slashes, spaces) is never acted on.
+BOARD_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+# Suffixes of the agent's own files in /var/lib/labgrid: a board named ``x.handmade`` would
+# overwrite board x's saved hand config.
+RESERVED_SUFFIXES = (".handmade", ".prev", ".stopped", ".failed", ".reverted", ".yaml", ".lock")
+BAD_NAME = "board name is not usable"
+STATE_UNREADABLE = "agent state unreadable"
+LOCK_BUSY = "another agent run is applying"
+
+
+def usable_board_name(name: str) -> bool:
+    return bool(BOARD_NAME_RE.fullmatch(name or "")) and not name.endswith(RESERVED_SUFFIXES)
+
+
 def _apply_step(
     cfg, *, boards, specs, netbox_down, places, deployed, usable, hardware, host, api, dry_run
 ) -> tuple[list[dict], list[str]]:
     """Apply, switch or stop managing this host's boards; returns (report ``applies``, errors).
 
-    Never raises: a board whose step fails is reported, the others go on.
+    Never raises: a board whose step fails is reported, the others go on. Outside a dry run the
+    whole step holds ``/var/lib/labgrid/agent.lock``, so a manual ``adi-lg agent once`` during
+    a timer run neither applies twice nor releases the other run's holds (R8).
     """
     now = _now()
-    state = AgentState.load(_state_path(cfg))
-    work: dict[str, dict] = {}
+    ours: dict[str, dict] = {}
+    refused: list[dict] = []
     for name in sorted(boards):
         spec = specs.get(name)
         if not isinstance(spec, dict) or spec.get("exporter_host") != cfg.host_device:
             continue  # unknown (a failed fetch is not "managed: false") or another host's
-        if spec.get("managed") or name in state.boards:
-            work[name] = spec
-    if not work:
-        return [], []
-    managed = [n for n, s in work.items() if s.get("managed")]
+        if not usable_board_name(name):
+            if spec.get("managed"):
+                log.warning("apply: a managed board's name is not usable; skipped")
+                refused.append(ApplyResult(name, FAILED, BAD_NAME, "").payload(now))
+            continue
+        ours[name] = spec
 
-    def everyone(message: str) -> list[dict]:
-        return [
-            ApplyResult(n, PENDING, message, state.applied(n) or "").payload(now) for n in managed
+    def managed_pending(message: str) -> list[dict]:
+        return refused + [
+            ApplyResult(n, PENDING, message, "").payload(now)
+            for n, s in ours.items()
+            if s.get("managed")
         ]
 
+    try:
+        state = AgentState.load(_state_path(cfg))
+    except Exception as e:  # noqa: BLE001 - corrupt or unreadable: report, never crash the run
+        log.warning("%s (%s)", STATE_UNREADABLE, type(e).__name__)
+        pending = managed_pending(STATE_UNREADABLE)
+        errors = [f"{STATE_UNREADABLE} ({type(e).__name__}): nothing applied"] if ours else []
+        return pending, errors
+    work = {n: s for n, s in ours.items() if s.get("managed") or n in state.boards}
+    if not work:
+        return refused, []
+
+    def everyone(message: str) -> list[dict]:
+        return refused + [
+            ApplyResult(n, PENDING, message, state.applied(n) or "").payload(now)
+            for n, s in work.items()
+            if s.get("managed")
+        ]
+
+    # nothing below changes the host or the coordinator until the lock is held
     if places is None:
         return everyone(APPLY_COORDINATOR_DOWN), []
     if netbox_down:
         return everyone(APPLY_NETBOX_DOWN), []
+    if dry_run:
+        applies, errors = _apply_boards(
+            cfg, state, ours, boards=boards, places=places, deployed=deployed, usable=usable,
+            hardware=hardware, host=host, api=api, cookie=None, now=now,
+        )  # fmt: skip
+        return refused + applies, errors
+    cookie = _login(cfg, api)
+    if cookie is None:
+        return everyone(LOGIN_FAILED), [f"{LOGIN_FAILED}: {len(work)} boards not applied"]
+    with host.apply_lock() as locked:
+        if not locked:
+            log.warning("%s; nothing applied", LOCK_BUSY)
+            return managed_pending(LOCK_BUSY), []
+        try:  # again under the lock: the run that held it may have changed it
+            state = AgentState.load(_state_path(cfg))
+        except Exception as e:  # noqa: BLE001 - type name only
+            log.warning("%s (%s)", STATE_UNREADABLE, type(e).__name__)
+            return managed_pending(STATE_UNREADABLE), [
+                f"{STATE_UNREADABLE} ({type(e).__name__}): nothing applied"
+            ]
+        applies, errors = _apply_boards(
+            cfg, state, ours, boards=boards, places=places, deployed=deployed, usable=usable,
+            hardware=hardware, host=host, api=api, cookie=cookie, now=now,
+        )  # fmt: skip
+        return refused + applies, errors
 
+
+def _apply_boards(
+    cfg, state, ours, *, boards, places, deployed, usable, hardware, host, api, cookie, now,
+) -> tuple[list[dict], list[str]]:  # fmt: skip
+    """Plan and run each board; a dry run (``cookie`` None) only says what it would do.
+
+    Called with the state loaded and, outside a dry run, the apply lock held.
+    """
+    dry_run = cookie is None
+    work = {n: s for n, s in ours.items() if s.get("managed") or n in state.boards}
     coord = None
     if not dry_run:
-        cookie = _login(cfg, api)
-        if cookie is None:
-            return everyone(LOGIN_FAILED), [f"{LOGIN_FAILED}: {len(work)} boards not applied"]
         units = {d.exporter: d.unit for d in deployed if d.exporter and d.unit and not d.user_unit}
         units.update({apply.exporter_name(n): apply.unit_name(n) for n in work})
 
@@ -546,8 +619,8 @@ def _apply_step(
             )
 
         coord = make_coord_ops(cfg, api, cookie, fresh)
-        ours = set(work) | {p["name"] for p in places if config_for_place(p, deployed)}
-        _release_stale_holds(cfg, coord, places, ours)
+        here = set(work) | {p["name"] for p in places if config_for_place(p, deployed)}
+        _release_stale_holds(cfg, coord, places, here)
 
     applies: list[dict] = []
     for name, spec in work.items():

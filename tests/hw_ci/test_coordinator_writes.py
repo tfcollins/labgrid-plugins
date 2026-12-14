@@ -270,3 +270,29 @@ def test_delete_match_sends_pattern_and_rename(monkeypatch):
     assert captured[0]["body"] == {"pattern": "host/GROUP/*", "rename": None}
     assert captured[1]["body"] == {"pattern": "h/g/Cls", "rename": "x"}
     assert captured[0]["cookie"] == "lg_session=abc123"
+
+
+def test_place_names_are_quoted_in_urls(monkeypatch):
+    captured = []
+
+    def fake_urlopen(req, timeout=None):
+        captured.append(req if isinstance(req, str) else req.full_url)
+        return _Resp(b"{}")
+
+    monkeypatch.setattr(coord_mod.urllib.request, "urlopen", fake_urlopen)
+    name = "a b/../*?#x"
+    coord_mod.get_place("coord:8000", name)
+    coord_mod.acquire_place("coord:8000", "c", name)
+    coord_mod.release_place("coord:8000", "c", name)
+    coord_mod.add_match("coord:8000", "c", name, "e/g/*")
+    coord_mod.delete_match("coord:8000", "c", name, "e/g/*")
+    coord_mod.set_place_tags("coord:8000", "c", name, {"k": "v"})
+    quoted = "a%20b%2F..%2F%2A%3F%23x"
+    assert captured == [
+        f"http://coord:8000/api/places/{quoted}",
+        f"http://coord:8000/api/places/{quoted}/acquire",
+        f"http://coord:8000/api/places/{quoted}/release",
+        f"http://coord:8000/api/places/{quoted}/matches",
+        f"http://coord:8000/api/places/{quoted}/matches",
+        f"http://coord:8000/api/places/{quoted}/tags",
+    ]
