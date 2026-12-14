@@ -202,7 +202,9 @@ def test_switch_keeps_env_expressions_in_hand_file(spec, state):
     assert '{{ env["LG_B_PASSWORD"] }}' in host.files[HANDMADE]
 
 
-def test_switch_failure_restores_hand_file_and_match(spec, state):
+def test_switch_new_exporter_not_ready_never_touches_the_hand_file(spec, state):
+    """The new exporter's resources are waited for before the hand file is edited: when they
+    never show up, the host exporter (and the shared host's other boards) is not restarted."""
     host, coord = shared_host()
     original = host.files[HAND]
     coord.not_ready.add(("dut-b", "ZCU102_AD9081"))  # the new exporter never shows up
@@ -211,20 +213,13 @@ def test_switch_failure_restores_hand_file_and_match(spec, state):
     assert result.status == "failed"
     assert "resources" in result.message
     assert result.applied_hash == ""
-    # the hand file is back, byte for byte, and its exporter restarted
     assert host.files[HAND] == original
-    hand_calls = [c for c in host.calls if c[0] in ("write_hand_file", "restart_host_exporter")]
-    assert hand_calls[-2:] == [
-        ("write_hand_file", HAND),
-        ("restart_host_exporter", HAND_UNIT),
-    ]
-    # the per-board unit is stopped and disabled before the hand exporter comes back, and the
-    # saved groups are set aside last
-    assert host.changes()[-5:] == [
+    assert not [c for c in host.calls if c[0] in ("write_hand_file", "restart_host_exporter")]
+    assert host.active[HAND_UNIT] is True
+    # the per-board unit is stopped and disabled, and the saved groups are set aside last
+    assert host.changes()[-3:] == [
         ("systemctl", "stop", GEN_UNIT),
         ("systemctl", "disable", GEN_UNIT),
-        ("write_hand_file", HAND),
-        ("restart_host_exporter", HAND_UNIT),
         ("move", HANDMADE, HANDMADE_FAILED),
     ]
     assert host.active[GEN_UNIT] is False
@@ -233,6 +228,50 @@ def test_switch_failure_restores_hand_file_and_match(spec, state):
     assert all(p["acquired"] is None for p in coord.places.values())
     assert state.switched(BOARD) is False
     assert state.failed(BOARD) == apply.body_hash(body)
+
+
+def test_switch_waits_for_the_new_exporter_before_editing_the_hand_file(spec, state):
+    host, coord = shared_host()
+    real = coord.resources_ready
+
+    def resources_ready(exporter, group, timeout):
+        host.calls.append(("resources_ready", exporter, group))  # one timeline
+        return real(exporter, group, timeout)
+
+    coord.resources_ready = resources_ready
+    result = switch(spec, make_body(spec), state, host, coord, places=(BOARD, "vpk180"))
+    assert result.status == "in_sync", result.message
+    order = [c[:2] for c in host.calls]
+    assert order.index(("systemctl", "start")) < order.index(("resources_ready", "dut-b"))
+    assert order.index(("resources_ready", "dut-b")) < order.index(("write_hand_file", HAND))
+    assert order.index(("restart_host_exporter", HAND_UNIT)) < order.index(
+        ("resources_ready", HOST_EXPORTER)
+    )
+
+
+def test_switch_read_error_before_any_change_is_pending_and_not_recorded(spec, state):
+    host, coord = single_host()
+    host.raise_on["unit_active"] = OSError("s3cret")
+    body = make_body(spec)
+    result = switch(spec, body, state, host, coord)
+    assert (result.status, result.message) == ("pending", "reading the host failed (OSError)")
+    assert host.changes() == []
+    assert state.failed(BOARD) is None
+    assert coord.names()[-1] == "release"
+    host.raise_on.clear()
+    assert switch(spec, body, state, host, coord).status == "in_sync"
+
+
+def test_switch_place_without_match_fails_but_is_not_recorded(spec, state):
+    host, coord = single_host()
+    coord.places[BOARD]["matches"] = []
+    body = make_body(spec)
+    result = switch(spec, body, state, host, coord)
+    assert (result.status, result.message) == ("failed", "place b has no match")
+    assert host.changes() == []
+    assert state.failed(BOARD) is None  # fixed by hand: tried again next run
+    coord.places[BOARD]["matches"] = [match(HOST_EXPORTER, "tlab")]
+    assert switch(spec, body, state, host, coord).status == "in_sync"
 
 
 def test_switch_failure_after_match_restores_match_and_tags(spec, state):
@@ -571,3 +610,27 @@ def test_revert_when_saved_groups_vanish_midway(spec, state):
     assert HANDMADE_REVERTED not in host.files
     assert STOPPED in host.files
     assert coord.places[BOARD]["matches"] == ["lablp/tlab/*"]
+
+
+def test_revert_shared_host_waits_for_every_hand_group_before_release(spec, state):
+    """After the hand exporter restarts, the other boards' places are held until their
+    resources are back, not only the board's."""
+    host, coord, places = switched(spec, state, shared=True)
+    result = revert(state, host, coord, places=places)
+    assert result.status == "not_managed", result.message
+    waits = [c[1:3] for c in coord.calls if c[0] == "resources_ready"]
+    assert waits == [(HOST_EXPORTER, "tlab"), (HOST_EXPORTER, "vpk180")]
+    first_release = coord.names().index("release")
+    assert max(i for i, c in enumerate(coord.calls) if c[0] == "resources_ready") < first_release
+
+
+def test_revert_other_hand_group_not_back_puts_the_switch_back(spec, state):
+    host, coord, places = switched(spec, state, shared=True)
+    gen_before = host.files[GEN]
+    coord.not_ready.add((HOST_EXPORTER, "vpk180"))
+    result = revert(state, host, coord, places=places)
+    assert result.status == "failed"
+    assert "resources" in result.message
+    assert host.files[GEN] == gen_before
+    assert coord.places[BOARD]["matches"] == [DUT_MATCH]
+    assert all(p["acquired"] is None for p in coord.places.values())

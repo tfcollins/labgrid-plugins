@@ -5,7 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-TimeoutStartSec=300
+# A run may apply several boards one after the other, each with up to two 60 s resource waits
+# and systemctl calls; a SIGTERM at the timeout would cut a switch short without its undo.
+TimeoutStartSec=900
 # No NoNewPrivileges= or ProtectSystem=/ProtectHome=: Apply runs `sudo -n systemctl ...
 # labgrid-exporter...` and the hand-file helper, and writes /var/lib/labgrid (and, through the
 # helper, the hand-written exporter file). Its sudo rule limits it to exactly those.

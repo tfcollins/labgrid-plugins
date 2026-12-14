@@ -586,10 +586,21 @@ def test_failure_before_writing_changes_nothing(spec, tmp_path):
 
     host.write_atomic = flaky
     coord = FakeCoord(existing_place())
-    result = run(spec, make_body(spec, password="other"), state, host, coord)
-    assert result.status == "failed"
+    new = make_body(spec, password="other")
+    result = run(spec, new, state, host, coord)
+    # nothing changed: pending (retried next run), and the render is not recorded as failed
+    assert (result.status, result.message) == (
+        "pending",
+        "saving the previous config failed (OSError)",
+    )
+    assert "s3cret" not in result.message
+    assert result.applied_hash == apply.body_hash(old)
     assert [c for c in host.calls if c[0] == "systemctl"] == []
     assert coord.names()[-1] == "release"
+    assert state.failed(BOARD) is None
+    # the next run tries the same render again
+    host.write_atomic = real
+    assert run(spec, new, state, host, coord).status == "in_sync"
 
 
 def test_hand_edited_file_is_reapplied(spec, tmp_path):
@@ -673,3 +684,103 @@ def test_change_summary_groups_keys_by_class():
     assert apply.change_summary(yaml.safe_dump(old), yaml.safe_dump(new)) == (
         "changed: XilinxVivadoTool.version, xsdb_path"
     )
+
+
+# --- final review fixes ----------------------------------------------------------------------
+
+
+def test_failed_apply_with_empty_state_keeps_the_running_generated_file(spec, tmp_path):
+    """Nothing recorded as applied (Stop managing then Manage forgot it), the generated file
+    runs: a failed apply puts that file back and restarts it, never stops the board."""
+    old = make_body(spec)
+    host, _ = deployed(spec, old, tmp_path)
+    old_text = host.files[PATH]
+    state = apply.AgentState(tmp_path / "agent-state.json")  # empty
+    coord = FakeCoord(existing_place())
+    coord.ready = False
+    result = run(spec, make_body(spec, password="other"), state, host, coord)
+    assert result.status == "failed"
+    assert host.files[PATH] == old_text
+    assert host.files[PREV] == old_text
+    assert [c for c in host.calls if c[0] == "systemctl"] == [
+        ("systemctl", "restart", UNIT),
+        ("systemctl", "restart", UNIT),
+    ]
+    assert host.active[UNIT] is True
+    assert coord.names()[-1] == "release"
+
+
+@pytest.mark.parametrize("hand_written, active", [(True, True), (False, False)])
+def test_failed_apply_with_empty_state_stops_when_not_a_running_generated_file(
+    spec, tmp_path, hand_written, active
+):
+    old = make_body(spec)
+    text = old if hand_written else apply.render_file(BOARD, spec["hash"], old, NOW)
+    host = FakeHost(files={PATH: text}, active={UNIT: active})
+    state = apply.AgentState(tmp_path / "agent-state.json")
+    coord = FakeCoord(existing_place())
+    coord.ready = False
+    result = run(spec, make_body(spec, password="other"), state, host, coord)
+    assert result.status == "failed"
+    systemctl = [c for c in host.calls if c[0] == "systemctl"]
+    assert systemctl[-2:] == [("systemctl", "stop", UNIT), ("systemctl", "disable", UNIT)]
+
+
+def test_in_sync_clears_a_failed_hash(spec, tmp_path):
+    """A applied, B fails, NetBox goes back to A: B is tried again when it comes back."""
+    body_a = make_body(spec)
+    body_b = make_body(spec, password="other")
+    host, state = deployed(spec, body_a, tmp_path)
+    state.record_failed(BOARD, apply.body_hash(body_b))
+    coord = FakeCoord(existing_place())
+    assert run(spec, body_a, state, host, coord).status == "in_sync"
+    assert state.failed(BOARD) is None
+    assert apply.AgentState.load(tmp_path / "agent-state.json").failed(BOARD) is None
+    assert coord.calls == [] and host.changes() == []
+    assert run(spec, body_b, state, host, coord).status == "in_sync"
+    assert "acquire" in coord.names()
+
+
+def test_failed_tags_put_the_match_and_tags_back(spec, tmp_path):
+    old = make_body(spec)
+    host, state = deployed(spec, old, tmp_path)
+    places = existing_place()
+    places[BOARD]["matches"] = ["dut-b/OLD_GROUP/*"]
+    places[BOARD]["tags"] = {"board-location": "bench"}
+    coord = FakeCoord(places)
+    real = coord.set_tags
+    seen = []
+
+    def set_tags(name, tags):
+        seen.append(dict(tags))
+        if len(seen) == 1:
+            raise RuntimeError("password=s3cret")
+        return real(name, tags)
+
+    coord.set_tags = set_tags
+    result = run(spec, make_body(spec, password="other"), state, host, coord)
+    assert result.status == "failed"
+    assert result.message == "apply raised RuntimeError"
+    assert coord.places[BOARD]["matches"] == ["dut-b/OLD_GROUP/*"]
+    assert ("set_matches", BOARD, ["dut-b/OLD_GROUP/*"]) in coord.calls
+    assert seen[-1] == {"board-location": "bench"}
+    assert coord.places[BOARD]["tags"] == {"board-location": "bench"}
+    assert coord.names()[-1] == "release"
+
+
+def test_failed_match_on_a_new_place_clears_it_again(spec, tmp_path):
+    host = FakeHost()
+    coord = FakeCoord()
+    state = apply.AgentState(tmp_path / "agent-state.json")
+    real = coord.set_tags
+
+    def set_tags(name, tags):
+        if tags:
+            raise RuntimeError("boom")
+        return real(name, tags)
+
+    coord.set_tags = set_tags
+    result = run(spec, make_body(spec), state, host, coord)
+    assert result.status == "failed"
+    assert coord.places[BOARD]["matches"] == []
+    assert coord.places[BOARD]["tags"] == {}

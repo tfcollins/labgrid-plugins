@@ -1,6 +1,7 @@
 {
   "report_version": 2,
   "host": "mini2",
+  "host_device": "mini2",
   "agent_version": "0.0.0+test",
   "hardware": {
     "serial": [

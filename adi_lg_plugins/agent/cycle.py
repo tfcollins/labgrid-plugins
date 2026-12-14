@@ -10,6 +10,7 @@ coordinator unreachable, nothing is applied and every managed board is reported 
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import logging
 import os
@@ -24,7 +25,14 @@ from pathlib import Path
 import yaml
 
 from adi_lg_plugins.agent import apply, checks
-from adi_lg_plugins.agent.apply import FAILED, IN_SYNC, PENDING, AgentState, ApplyResult
+from adi_lg_plugins.agent.apply import (
+    FAILED,
+    IN_SYNC,
+    NOT_MANAGED,
+    PENDING,
+    AgentState,
+    ApplyResult,
+)
 from adi_lg_plugins.agent.clients import NetBoxAgentClient, NetBoxError, NetBoxUnavailable
 from adi_lg_plugins.agent.deployed import (
     GENERATED_DIR,
@@ -295,9 +303,12 @@ def run_cycle(cfg: AgentConfig, *, dry_run: bool = False) -> CycleResult:
         if boards and unavailable == len(boards):
             raise NetBoxUnavailable("every board spec fetch failed")
 
+    # this run's own check 1 per board: a switch only starts from a clean check
+    level1 = {c["board"]: c["status"] for c in check_list if c.get("level") == 1}
     applies, apply_errors = _apply_step(
         cfg,
         boards=boards,
+        level1=level1,
         specs=specs,
         netbox_down=netbox_down,
         places=places,
@@ -314,6 +325,10 @@ def run_cycle(cfg: AgentConfig, *, dry_run: bool = False) -> CycleResult:
         {
             "report_version": 2,
             "host": cfg.host,
+            # AGENT_HOST_DEVICE: the NetBox device this host is. It selects the boards above, so
+            # NetBox must attribute this report's applies (and the scan) to the same device;
+            # ``host`` stays the short host name the scan and proposals are kept under.
+            "host_device": cfg.host_device,
             "agent_version": _version(),
             "hardware": dataclasses.asdict(hardware),
             "configs": [
@@ -400,10 +415,31 @@ def _saved_hand(name: str, host, deployed: list[DeployedConfig], state: AgentSta
     return (found[0].path, found[0].unit) if found else None
 
 
-def _plan(name, spec, *, cfg, boards, places, deployed, usable, hardware, host, state, dry_run):
-    """What to do for one board (R16). Reads the host; changes only the state file (R15)."""
-    deployed_cfg, groups, _place = boards[name]
+PLACE_ELSEWHERE = "place points at an exporter this host does not run"
+CHECK1_NOT_PASS = "check 1 does not pass yet"
+REVERT_RETRY = "Stop managing failed; to retry, press Manage, then Stop managing"
+
+
+def _place_free_for_apply(name: str, place: dict | None) -> bool:
+    """Whether a fresh apply cannot take the board from another exporter: the place is missing,
+    has no match, or already points only at ``dut-<board>``."""
+    exporters = {p.split("/")[0] for p in apply._patterns(place)}
+    return not exporters or exporters == {apply.exporter_name(name)}
+
+
+def _plan(
+    name, spec, *, cfg, boards, places, deployed, usable, hardware, host, state, dry_run,
+    level1=None,
+):  # fmt: skip
+    """What to do for one board (R16). Reads the host; changes only the state file (R15, R26)."""
+    deployed_cfg, groups, place = boards[name]
     if not spec.get("managed"):
+        if state.revert_failed(name) is not None:
+            # R26: a failed Stop managing is not retried every run; Manage then Stop managing
+            reason = state.revert_reason(name)
+            message = f"{REVERT_RETRY} ({reason})" if reason else REVERT_RETRY
+            running = state.applied(name) or ""
+            return _Plan("done", result=ApplyResult(name, FAILED, message, running))
         hand = _saved_hand(name, host, deployed, state)
         if hand is None:
             running = state.applied(name) or ""
@@ -417,6 +453,11 @@ def _plan(name, spec, *, cfg, boards, places, deployed, usable, hardware, host, 
             hand_unit=unit,
             places_on_hand=_places_on(path, places, usable) if path else [],
         )
+    if state.clear_revert_failed(name):
+        # R26: managed again after a failed Stop managing; a later Stop managing retries it
+        log.info("apply %s: managed again; the failed Stop managing is cleared", name)
+        if not dry_run:
+            state.save()
     try:
         body = render_body(spec, hardware, cfg.exporter_configs_dir)
     except Exception as e:  # noqa: BLE001 - the type only: a message may quote the spec
@@ -431,7 +472,16 @@ def _plan(name, spec, *, cfg, boards, places, deployed, usable, hardware, host, 
         if not dry_run:
             state.save()
     if state.switched(name) or hand is None:
+        if hand is None and name not in state.boards and not _place_free_for_apply(name, place):
+            # the place's match names an exporter none of this host's configs can be tied to:
+            # applying would start a second exporter for the board, with nothing saved to undo
+            running = state.applied(name) or ""
+            return _Plan("done", result=ApplyResult(name, FAILED, PLACE_ELSEWHERE, running))
         return _Plan("apply", body=body)
+    if (level1 or {}).get(name) != "pass":
+        # the switch must change nothing the board exports: only from this run's clean check 1
+        running = state.applied(name) or ""
+        return _Plan("done", result=ApplyResult(name, PENDING, CHECK1_NOT_PASS, running))
     return _Plan(
         "switch",
         body=body,
@@ -520,6 +570,7 @@ RESERVED_SUFFIXES = (".handmade", ".prev", ".stopped", ".failed", ".reverted", "
 BAD_NAME = "board name is not usable"
 STATE_UNREADABLE = "agent state unreadable"
 LOCK_BUSY = "another agent run is applying"
+APPLY_DIR_UNUSABLE = "apply directory unusable"
 
 
 def usable_board_name(name: str) -> bool:
@@ -527,8 +578,9 @@ def usable_board_name(name: str) -> bool:
 
 
 def _apply_step(
-    cfg, *, boards, specs, netbox_down, places, deployed, usable, hardware, host, api, dry_run
-) -> tuple[list[dict], list[str]]:
+    cfg, *, boards, specs, netbox_down, places, deployed, usable, hardware, host, api, dry_run,
+    level1=None,
+) -> tuple[list[dict], list[str]]:  # fmt: skip
     """Apply, switch or stop managing this host's boards; returns (report ``applies``, errors).
 
     Never raises: a board whose step fails is reported, the others go on. Outside a dry run the
@@ -582,13 +634,20 @@ def _apply_step(
     if dry_run:
         applies, errors = _apply_boards(
             cfg, state, ours, boards=boards, places=places, deployed=deployed, usable=usable,
-            hardware=hardware, host=host, api=api, cookie=None, now=now,
+            hardware=hardware, host=host, api=api, cookie=None, now=now, level1=level1,
         )  # fmt: skip
         return refused + applies, errors
     cookie = _login(cfg, api)
     if cookie is None:
         return everyone(LOGIN_FAILED), [f"{LOGIN_FAILED}: {len(work)} boards not applied"]
-    with host.apply_lock() as locked:
+    with contextlib.ExitStack() as stack:
+        try:  # only taking the lock: errors of the step itself are not this
+            locked = stack.enter_context(host.apply_lock())
+        except OSError as e:  # /var/lib/labgrid missing or not writable: report, never crash
+            log.warning("%s (%s)", APPLY_DIR_UNUSABLE, type(e).__name__)
+            return everyone(APPLY_DIR_UNUSABLE), [
+                f"{APPLY_DIR_UNUSABLE} ({type(e).__name__}): nothing applied"
+            ]
         if not locked:
             log.warning("%s; nothing applied", LOCK_BUSY)
             return managed_pending(LOCK_BUSY), []
@@ -601,13 +660,14 @@ def _apply_step(
             ]
         applies, errors = _apply_boards(
             cfg, state, ours, boards=boards, places=places, deployed=deployed, usable=usable,
-            hardware=hardware, host=host, api=api, cookie=cookie, now=now,
+            hardware=hardware, host=host, api=api, cookie=cookie, now=now, level1=level1,
         )  # fmt: skip
         return refused + applies, errors
 
 
 def _apply_boards(
     cfg, state, ours, *, boards, places, deployed, usable, hardware, host, api, cookie, now,
+    level1=None,
 ) -> tuple[list[dict], list[str]]:  # fmt: skip
     """Plan and run each board; a dry run (``cookie`` None) only says what it would do.
 
@@ -635,6 +695,7 @@ def _apply_boards(
             plan = _plan(
                 name, spec, cfg=cfg, boards=boards, places=places, deployed=deployed,
                 usable=usable, hardware=hardware, host=host, state=state, dry_run=dry_run,
+                level1=level1,
             )  # fmt: skip
             if plan.action == "done":
                 result = plan.result
@@ -642,10 +703,15 @@ def _apply_boards(
                 result = _dry_result(name, plan, state, host)
             else:
                 result = _execute(name, spec, plan, state=state, host=host, coord=coord, now=now)
-            if not spec.get("managed") and result.status != PENDING and not dry_run:
-                if name in state.boards:
-                    # R7: a later Manage starts clean (how a failed board is retried)
+            if not spec.get("managed") and not dry_run and name in state.boards:
+                if result.status == NOT_MANAGED:
+                    # R7: reverted (or nothing to revert); a later Manage starts clean
                     state.forget(name)
+                    state.save()
+                elif result.status == FAILED and state.revert_failed(name) is None:
+                    # R26: keep the board (it may still run on dut-<board>) and do not retry
+                    # every run; Manage clears the mark, Stop managing then tries again
+                    state.record_revert_failed(name, result.message)
                     state.save()
         except Exception as e:  # noqa: BLE001 - one board must not stop the others; type only
             log.warning("apply %s: %s", name, type(e).__name__)

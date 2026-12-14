@@ -125,6 +125,9 @@ def snapshot(root: Path) -> dict:
 class Rig:
     def __init__(self, root, nb, coord, system, logins):
         self.root, self.nb, self.coord, self.system, self.logins = root, nb, coord, system, logins
+        # this run's check 1 for the board, as the switch gate reads it; None keeps the real one
+        # (drift here: the fake host's hand file is not what the spec renders)
+        self.level1 = "pass"
 
     def cfg(self, **kw):
         values = dict(
@@ -191,7 +194,17 @@ def _rig(tmp_path, monkeypatch, hand_text, places, active=(HAND_UNIT,)):
         lambda cfg, host: lambda unit, home: host.unit_active(unit) if home is None else None,
     )
     monkeypatch.setattr(cycle, "_now", lambda: NOW)
-    return Rig(root, nb, coord, system, logins)
+    rig = Rig(root, nb, coord, system, logins)
+    real_check = cycle._check_board
+
+    def check_board(name, *args):
+        outcomes, props = real_check(name, *args)
+        if rig.level1 is not None:
+            outcomes = [dict(o, status=rig.level1) if o["level"] == 1 else o for o in outcomes]
+        return outcomes, props
+
+    monkeypatch.setattr(cycle, "_check_board", check_board)
+    return rig
 
 
 @pytest.fixture
@@ -492,17 +505,61 @@ def test_board_of_another_exporter_host_is_ignored(new_board):
     assert rig.system.sudo_calls() == [] and rig.coord.calls == [] and rig.logins == []
 
 
-def test_failed_revert_forgets_the_board(hand_board):
-    """R7: a non-pending Stop managing result drops the board from the state file."""
+def test_failed_revert_keeps_the_board_marked_until_manage(hand_board):
+    """R26: a failed Stop managing keeps the board (marked), is not retried every run, and
+    Manage then Stop managing tries it again."""
     rig = hand_board
     rig.spec(managed=True)
     rig.run()
-    assert rig.state()[BOARD]["switched"] is True
+    applied = rig.state()[BOARD]["applied"]
     rig.spec(managed=False)
     rig.system.fail.add(("restart", HAND_UNIT))
     (entry,) = _applies(rig.run())
     assert entry["status"] == "failed"
+    assert entry["message"].startswith("host exporter did not restart")
+    state = rig.state()[BOARD]
+    assert state["switched"] is True and state["applied"] == applied
+    assert state["revert_failed"] == applied
+    assert state["revert_reason"] == entry["message"]
+
+    # the next run does not try again: nothing on the host or the coordinator changes
+    rig.system.calls.clear()
+    rig.coord.calls.clear()
+    (entry,) = _applies(rig.run())
+    assert entry["status"] == "failed"
+    assert entry["message"].startswith(
+        "Stop managing failed; to retry, press Manage, then Stop managing (host exporter"
+    )
+    assert entry["applied_hash"] == applied
+    assert rig.system.sudo_calls() == [] and rig.coord.writes() == []
+
+    # Manage clears the mark (the board still runs on dut-<board>: in sync, nothing to do)
+    rig.system.fail.clear()
+    rig.spec(managed=True)
+    (entry,) = _applies(rig.run())
+    assert entry["status"] == "in_sync", entry
+    assert "revert_failed" not in rig.state()[BOARD]
+
+    # and Stop managing again reverts
+    rig.spec(managed=False)
+    (entry,) = _applies(rig.run())
+    assert (entry["status"], entry["message"]) == ("not_managed", "")
     assert BOARD not in rig.state()
+    assert rig.coord.places[BOARD]["matches"] == [api_match("lablp/tlab/*")]
+
+
+def test_failed_revert_mark_is_not_written_on_a_dry_run(hand_board):
+    rig = hand_board
+    rig.spec(managed=True)
+    rig.run()
+    rig.spec(managed=False)
+    rig.system.fail.add(("restart", HAND_UNIT))
+    rig.run()
+    assert "revert_failed" in rig.state()[BOARD]
+    rig.spec(managed=True)
+    before = snapshot(rig.root)
+    assert [a["status"] for a in _applies(rig.run(dry_run=True))] == ["in_sync"]
+    assert snapshot(rig.root) == before  # the mark is cleared only by a real run
 
 
 def test_pending_revert_keeps_the_board(hand_board):
@@ -682,3 +739,97 @@ def test_unrenderable_board_is_failed_and_nothing_is_written(new_board):
     assert "/dev/ttyUSB3" not in json.dumps(entry)
     assert not (rig.root / GEN).exists()
     assert rig.system.sudo_calls() == [] and rig.coord.writes() == []
+
+
+# --- final review fixes ----------------------------------------------------------------------
+
+
+def test_place_on_an_exporter_this_host_does_not_run_is_not_applied(new_board):
+    """The place exists and matches an exporter none of this host's configs can be tied to:
+    a fresh apply would start a second exporter for the board with nothing saved to undo."""
+    rig = new_board
+    rig.coord.places[BOARD] = place(BOARD, ["elsewhere/tlab/*"])
+    rig.spec(managed=True)
+    result = rig.run()
+    (entry,) = _applies(result)
+    assert (entry["status"], entry["message"]) == (
+        "failed",
+        "place points at an exporter this host does not run",
+    )
+    assert rig.system.sudo_calls() == [] and rig.coord.writes() == []
+    assert not (rig.root / GEN).exists()
+    assert BOARD not in rig.state()  # not recorded: retried once the place is fixed
+
+
+def test_place_already_on_the_board_exporter_is_applied(new_board):
+    rig = new_board
+    rig.coord.places[BOARD] = place(BOARD, [f"dut-{BOARD}/{GROUP}/*"])
+    rig.spec(managed=True)
+    assert [a["status"] for a in _applies(rig.run())] == ["in_sync"]
+
+
+def test_board_in_the_state_file_is_applied_whatever_its_match(new_board):
+    """A board the agent already handles here (e.g. its match was edited by hand) is put back."""
+    rig = new_board
+    rig.spec(managed=True)
+    assert [a["status"] for a in _applies(rig.run())] == ["in_sync"]
+    rig.coord.places[BOARD]["matches"] = [api_match("elsewhere/tlab/*")]
+    (rig.root / GEN).unlink()
+    assert [a["status"] for a in _applies(rig.run())] == ["in_sync"]
+    assert rig.coord.places[BOARD]["matches"] == [api_match(f"dut-{BOARD}/{GROUP}/*")]
+
+
+@pytest.mark.parametrize("level1", ["drift", "unknown", None])
+def test_switch_needs_this_runs_check_1_to_pass(hand_board, level1):
+    rig = hand_board
+    rig.level1 = level1  # None: the real check, which drifts on this fake host
+    rig.spec(managed=True)
+    before = snapshot(rig.root)
+    result = rig.run()
+    (entry,) = _applies(result)
+    assert (entry["status"], entry["message"]) == ("pending", "check 1 does not pass yet")
+    assert rig.system.sudo_calls() == [] and rig.coord.writes() == []
+    after = snapshot(rig.root)
+    after.pop("var/lib/labgrid/agent.lock", None)  # the apply step's lock, empty
+    assert after == before
+    assert BOARD not in rig.state()
+    # a dry run says the same
+    assert [(a["status"], a["message"]) for a in _applies(rig.run(dry_run=True))] == [
+        ("pending", "check 1 does not pass yet")
+    ]
+
+
+def test_unusable_apply_directory_still_reports(hand_board, monkeypatch):
+    rig = hand_board
+    rig.spec(managed=True)
+
+    def no_lock(self):
+        raise PermissionError(13, "Permission denied", "/var/lib/labgrid/agent.lock")
+
+    monkeypatch.setattr(SystemHostOps, "apply_lock", no_lock)
+    before = snapshot(rig.root)
+    result = rig.run()
+    assert [(a["status"], a["message"]) for a in _applies(result)] == [
+        ("pending", "apply directory unusable")
+    ]
+    assert any(e.startswith("apply directory unusable (PermissionError)") for e in result.errors)
+    assert rig.nb.reports == [result.report] and result.report["checks"]
+    assert rig.system.sudo_calls() == [] and rig.coord.writes() == []
+    assert snapshot(rig.root) == before
+
+
+def test_report_names_the_netbox_host_device(new_board):
+    """The boards are selected by AGENT_HOST_DEVICE; the report names that device for NetBox."""
+    rig = new_board
+    rig.spec(managed=True)
+    report = rig.run(host="mini2", host_device=HOST).report
+    assert report["host"] == "mini2"
+    assert report["host_device"] == HOST != "mini2"
+
+
+def test_agent_unit_start_timeout_covers_a_switch():
+    """A run applies boards one after another (two 60 s waits each, plus systemctl calls); a
+    timeout SIGTERM would cut a switch short without its undo."""
+    unit = (HERE.parents[1] / "exporter_configs/agent/adi-lg-agent.service").read_text()
+    timeouts = [line for line in unit.splitlines() if line.startswith("TimeoutStartSec=")]
+    assert timeouts == ["TimeoutStartSec=900"]

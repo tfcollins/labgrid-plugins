@@ -42,7 +42,8 @@ What it posts
 -------------
 
 One report per run to ``/api/plugins/dut/agent/report/`` (``report_version`` 2): the host
-hardware, the exporter configs (path, exporter name, groups), two check levels per board (the
+name (``host``, ``AGENT_HOST``) and its NetBox device (``host_device``, ``AGENT_HOST_DEVICE``:
+NetBox ties the scan and the apply results to that device), the host hardware, the exporter configs (path, exporter name, groups), two check levels per board (the
 records agree; the hardware is present), proposed fixes, and an ``applies`` list with one apply
 result per managed board (see `Apply (managed boards)`_). Any value whose key looks like a password, token,
 secret, credential or API key is replaced with ``<redacted>`` before it leaves the host, and
@@ -77,8 +78,8 @@ Exit status
     per-board template unit ``labgrid-exporter@.service``, which is known). The line names the
     unit and the file, never their contents; that unit's boards are not matched.
   - Managed boards need applying but the coordinator login failed (or no login is set), the
-    agent's state file is unreadable. Those boards are reported ``pending`` and nothing was
-    changed.
+    agent's state file is unreadable, or the apply directory ``/var/lib/labgrid`` is missing or
+    not writable. Those boards are reported ``pending`` and nothing was changed.
 
 Apply (managed boards)
 ----------------------
@@ -111,32 +112,56 @@ is Stop managing). A board whose name is not a plain NetBox board name (letters,
    exporter, sets the place's only match to ``dut-<board>/<GROUP>/*`` and its tags to the
    spec's (creating the place if missing), and releases it: ``in_sync``.
 5. If the restart, the resource wait or any other step fails, it puts the previous file back,
-   restarts (or, for a board that never ran, stops and disables the unit), and releases the
-   place: ``failed`` with the reason. A failed config is not retried every run; only when the
-   rendered file changes (a NetBox edit, a template change, a new scan value) or after Stop
-   managing and Manage.
+   restarts (or, for a board that never ran, stops and disables the unit), puts the place's
+   match and tags back if it had changed them, and releases the place: ``failed`` with the
+   reason. When nothing is recorded as applied but a generated file runs (after Stop managing
+   and Manage), that file is what is put back, so the board stays up. A failed config is not
+   retried every run; only when the rendered file changes (a NetBox edit, a template change, a
+   new scan value) or after Stop managing and Manage. A failure before anything was changed
+   (a read of the host fails) is ``pending`` and retried next run.
+
+A board is only applied this way when its place does not exist yet, has no match, already
+points at ``dut-<board>``, or the agent applied it before. A place that matches an exporter this
+host does not run (or the agent cannot tie to one of its configs) is ``failed`` ("place points
+at an exporter this host does not run"): applying would start a second exporter for the board
+with nothing saved to undo it.
 
 **Every difference is applied**, whatever caused it, so an agent upgrade with changed templates
 can change every managed board on a host within one run. Upgrade one host first and wait until
 its boards are ``in_sync`` and its next hardware tests are green.
 
 **The switch.** The first apply of an existing board moves it off the host's hand-written
-exporter file, and only when every place that hand exporter serves is free (all are held while
-it runs). The agent saves the board's group to ``<board>.handmade.yaml`` (with the place's old
-match), writes and starts the board's own exporter, removes the group from the hand file (through
-the hand-file helper; when the file is then empty the host exporter is stopped and disabled,
-otherwise restarted), waits for the resources and points the place at ``dut-<board>``. Any
-failure puts the hand file, its exporter and the match back. A host exporter a person stopped is
+exporter file, only when this run's check 1 for the board passes (otherwise ``pending``, "check
+1 does not pass yet") and every place that hand exporter serves is free (all are held while it
+runs). The agent saves the board's group to ``<board>.handmade.yaml`` (with the place's old
+match), writes and starts the board's own exporter and waits for its resources, and only then
+removes the group from the hand file (through the hand-file helper; when the file is then empty
+the host exporter is stopped and disabled, otherwise restarted, and its other groups' resources
+are waited for), and points the place at ``dut-<board>``. Any failure puts the hand file, its
+exporter and the match back; a new exporter that never comes up costs the hand exporter no
+restart. After a cleanly undone switch the saved group is moved to
+``<board>.handmade.yaml.failed``. A host exporter a person stopped is
 never started: its boards wait (``pending``). A hand exporter that runs as a systemd *user* unit
 is not switched (``failed``, "hand exporter runs as a user unit").
 
 **Stop managing.** On a switched board the agent puts the saved group back in the hand file,
-restarts the host exporter, stops and disables ``labgrid-exporter@<board>``, restores the old
-match, and keeps the generated file as ``<board>.yaml.stopped``; again only when every place
-of that hand exporter is free. On a board the wizard created (no saved hand config) it only
-stops updating: the last generated file and its unit keep running, so the board never goes
-offline. Either way the agent forgets the board, so a later Manage starts clean; this is also
-how a ``failed`` board is retried at once.
+restarts the host exporter, stops and disables ``labgrid-exporter@<board>``, waits for every
+group of the host exporter to be back on the coordinator, restores the old match, moves the
+saved group to ``<board>.handmade.yaml.reverted`` and keeps the generated file as
+``<board>.yaml.stopped``; again only when every place of that hand exporter is free. On a board
+the wizard created (no saved hand config) it only stops updating: the last generated file and
+its unit keep running, so the board never goes offline. Either way it reports ``not_managed``
+and forgets the board, so a later Manage starts clean; this is also how a ``failed`` board is
+retried at once. Until then the board is reported ``pending`` (for example while a place is in
+use). If Stop managing fails, the switch is put back (the board keeps running on
+``dut-<board>``), the board is reported ``failed`` and is **not** retried every run: press
+Manage, then Stop managing again to retry.
+
+**Moving or deleting a board.** Press Stop managing and wait until the board's Apply status is
+*Not managed* before you change its exporter host or delete it in NetBox. The agent only acts on
+boards whose exporter host is its own host, so a board moved or deleted while managed is never
+reverted: its ``labgrid-exporter@<board>`` unit keeps running and its saved hand config stays in
+``/var/lib/labgrid``.
 
 **Nothing is applied** in a run where NetBox or the coordinator can't be reached, the
 coordinator login is missing or fails, or the agent's state file can't be read: every managed
@@ -166,11 +191,16 @@ All in ``/var/lib/labgrid``, owned by the agent's user:
      - The config before the last change.
    * - ``<board>.handmade.yaml``
      - The board's group as it was in the host's hand-written exporter file, saved by the switch.
+   * - ``<board>.handmade.yaml.failed``
+     - The saved group after a switch failed and was undone cleanly (the hand file has it
+       again). For reference only: Stop managing never puts it back.
+   * - ``<board>.handmade.yaml.reverted``
+     - The saved group after Stop managing put it back in the hand file. For reference only.
    * - ``<board>.yaml.stopped``
      - The last generated config, kept after Stop managing.
    * - ``agent-state.json``
      - What the agent last applied per board (applied hash, failed hash, whether it was
-       switched).
+       switched, and a failed Stop managing with its reason).
    * - ``agent.lock``
      - Held while a run applies.
 
@@ -183,7 +213,8 @@ anything else that uses the place is unaffected.
 What NetBox gets
 ~~~~~~~~~~~~~~~~
 
-The report's ``applies`` list has one entry per managed board on this host:
+The report's ``applies`` list has one entry per managed board on this host, and per board
+being stopped (Stop managing pressed, not yet reverted):
 ``{"board", "status", "message", "applied_hash", "at"}``. ``status`` is ``in_sync``,
 ``pending``, ``failed`` or ``not_managed``; ``message`` is one line (at most 200 characters)
 saying why a board waits or what failed; ``applied_hash`` is the hash of the file now running;
@@ -200,12 +231,14 @@ On the exporter host, with labgrid-plugins installed in a virtualenv:
    ``exporter_configs`` directory of a labgrid-plugins checkout (for example
    ``/home/<user>/labgrid/agent-src/exporter_configs``), and the service runs in ``/``, where
    the default search finds nothing. Set ``AGENT_HOST_DEVICE`` (default ``AGENT_HOST``, which
-   defaults to the short hostname) to the host's NetBox device name: it must match that name
-   for NetBox's Hosts page to link the host. To apply managed boards, also set
-   ``LG_COORDINATOR_USER`` and ``LG_COORDINATOR_PASSWORD``: the coordinator user the agents
-   acquire places and write matches and tags as. Without them the agent only reports, and
-   managed boards stay ``pending`` ("coordinator login failed"). The password is never logged
-   or reported.
+   defaults to the short hostname) to the host's NetBox device name: the agent picks its boards
+   by it, and the report names it so NetBox links the host and accepts its apply results. To
+   apply managed boards, also set ``LG_COORDINATOR_USER`` and ``LG_COORDINATOR_PASSWORD``: the
+   coordinator user the agents acquire places and write matches and tags as. It must be an
+   account used only by the agents: at the start of each apply the agent releases every place of
+   this host held by that user (a hold left by a run that crashed). Without them the agent only
+   reports, and managed boards stay ``pending`` ("coordinator login failed"). The password is
+   never logged or reported.
 2. Copy ``adi-lg-agent.service`` and ``adi-lg-agent.timer`` to ``/etc/systemd/system``. In the
    service, replace ``<user>`` in ``User=`` with the account that owns the exporter configs
    (and runs any user-level exporter unit), and point ``ExecStart=`` at that venv's

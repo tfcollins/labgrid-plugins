@@ -165,10 +165,12 @@ class CoordinatorOps(Protocol):
 
 
 class AgentState:
-    """What the agent applied per board: ``{board: {applied, failed, switched}}``.
+    """What the agent applied per board: ``{board: {applied, failed, switched, ...}}``.
 
     ``applied`` is the hash running on the host; ``failed`` the hash whose apply failed (not
-    retried until the render changes); ``switched`` whether the hand exporter was switched.
+    retried until the render changes); ``switched`` whether the hand exporter was switched;
+    ``revert_failed`` (with ``revert_reason``) marks a Stop managing that failed on the applied
+    hash it names: not retried until the board is managed again (R26).
     """
 
     def __init__(self, path: Path | str = STATE_PATH, boards: dict | None = None):
@@ -227,6 +229,25 @@ class AgentState:
 
     def forget(self, board: str) -> None:
         self.boards.pop(board, None)
+
+    def revert_failed(self, board: str) -> str | None:
+        return (self.boards.get(board) or {}).get("revert_failed")
+
+    def revert_reason(self, board: str) -> str:
+        return str((self.boards.get(board) or {}).get("revert_reason") or "")
+
+    def record_revert_failed(self, board: str, reason: str) -> None:
+        """Mark a failed Stop managing on the applied hash (``-`` when none was applied)."""
+        entry = self._entry(board)
+        entry["revert_failed"] = entry.get("applied") or "-"
+        entry["revert_reason"] = reason
+
+    def clear_revert_failed(self, board: str) -> bool:
+        """Drop the mark (the board is managed again); True when there was one."""
+        entry = self.boards.get(board) or {}
+        had = entry.pop("revert_failed", None) is not None
+        entry.pop("revert_reason", None)
+        return had
 
 
 # --- change summary (names only) -------------------------------------------------------------
@@ -342,6 +363,10 @@ def apply_board(
     current_body = None if current is None else file_body(current)
 
     if running == new_hash and active and current_body == body:
+        if state.failed(board):
+            # a later render failed, then NetBox went back to this one: retry that one next time
+            state.record_applied(board, new_hash)
+            _save(state, board)
         return ApplyResult(board, IN_SYNC, "", new_hash)
 
     if state.failed(board) == new_hash:
@@ -360,6 +385,7 @@ def apply_board(
             return waiting
         if found is None:
             coord.create_place(place)
+            found = {}
         if not coord.acquire(place):
             return waiting
     except Exception as e:  # noqa: BLE001 - type name only
@@ -370,7 +396,7 @@ def apply_board(
 
     try:
         return _apply_held(
-            board, spec, body, new_hash, group, current, current_body, active,
+            board, spec, body, new_hash, group, current, current_body, active, found,
             state=state, host=host, coord=coord, now=now, wait=wait,
             path=path, prev_path=prev_path, unit=unit, running=running,
         )  # fmt: skip
@@ -382,15 +408,25 @@ def apply_board(
 
 
 def _apply_held(
-    board, spec, body, new_hash, group, current, current_body, active,
+    board, spec, body, new_hash, group, current, current_body, active, place,
     *, state, host, coord, now, wait, path, prev_path, unit, running,
 ) -> ApplyResult:  # fmt: skip
-    """The steps while the place is held. Rolls back on any failure."""
+    """The steps while the place is held. Rolls back on any failure.
+
+    ``place`` is the place as read before the acquire (``{}`` for one just created): a failure
+    after its match was written puts its match and tags back. A failure before the generated
+    file is written changed nothing: ``pending`` (retried next run), not ``failed``.
+    """
     restore: str | None = None
     touched = False  # nothing to roll back until the generated file is being written
+    matched = False  # the place's match and tags may have changed
+    step = "reading the previous config"
+    original = _patterns(place)
+    original_tags = dict((place or {}).get("tags") or {})
     try:
-        restore = _rollback_text(host, current, current_body, prev_path, running)
+        restore = _rollback_text(host, current, current_body, prev_path, running, active)
         if restore is not None and restore is current and current_body != body:
+            step = "saving the previous config"
             host.write_atomic(prev_path, current)  # the config being replaced
         log.info("apply %s: %s", board, change_summary(current_body, body))
         touched = True
@@ -403,17 +439,26 @@ def _apply_held(
             raise _Failed("exporter did not restart")
         if not coord.resources_ready(exporter_name(board), group, timeout=wait):
             raise _Failed(f"exporter resources did not appear within {wait:g} s")
+        matched = True
         coord.set_matches(board, [f"{exporter_name(board)}/{group}/*"])
         coord.set_tags(board, expected_tags(spec))
     except Exception as e:  # noqa: BLE001 - every failure rolls back; type name only
+        if not touched:
+            # nothing on the host or the coordinator changed (a read or the .prev copy failed):
+            # a transient error must not stick as "failed" until the render changes
+            reason = f"{step} failed ({type(e).__name__})"
+            log.warning("apply %s: %s; nothing was changed", board, reason)
+            return ApplyResult(board, PENDING, reason, running)
         reason = str(e) if isinstance(e, _Failed) else f"apply raised {type(e).__name__}"
-        if touched:
-            log.warning("apply %s failed: %s; rolling back", board, reason)
-            problem = _rollback(board, host, path, unit, restore)
-            if problem:
-                reason = f"{reason}; {problem}"
-        else:
-            log.warning("apply %s failed: %s; nothing was changed", board, reason)
+        log.warning("apply %s failed: %s; rolling back", board, reason)
+        problems = []
+        if matched:
+            problems += _restore_place(board, coord, original, original_tags)
+        problem = _rollback(board, host, path, unit, restore)
+        if problem:
+            problems.append(problem)
+        if problems:
+            reason = "; ".join([reason, *problems])
         state.record_failed(board, new_hash)
         _save(state, board)
         return ApplyResult(board, FAILED, reason, running)
@@ -424,15 +469,41 @@ def _apply_held(
     return ApplyResult(board, IN_SYNC, "", new_hash)
 
 
+def _restore_place(board: str, coord, matches: list[str], tags: dict) -> list[str]:
+    """Put a place's match and tags back; fixed phrases for the writes that failed."""
+    problems = []
+    try:
+        coord.set_matches(board, matches)
+    except Exception as e:  # noqa: BLE001 - type name only
+        problems.append(f"restoring the match raised {type(e).__name__}")
+    try:
+        coord.set_tags(board, tags)
+    except Exception as e:  # noqa: BLE001 - type name only
+        problems.append(f"restoring the tags raised {type(e).__name__}")
+    for problem in problems:
+        log.warning("apply %s: %s", board, problem)
+    return problems
+
+
 def _rollback_text(
-    host: HostOps, current: str | None, current_body: str | None, prev_path: str, running: str
+    host: HostOps,
+    current: str | None,
+    current_body: str | None,
+    prev_path: str,
+    running: str,
+    active: bool = False,
 ) -> str | None:
     """The file to put back on failure: the one whose body is the applied (running) config.
 
-    Nothing (stop and disable) when the board was never applied. When neither the current file
-    nor ``.prev`` is the applied one (a hand-edited file), the current file.
+    When nothing is recorded as applied (a new board, or a state file emptied by Stop managing
+    then Manage), the current file if it is a generated one and its unit runs: a working board
+    must not be taken offline by a failed apply. Otherwise nothing (stop and disable). When
+    neither the current file nor ``.prev`` is the applied one (a hand-edited file), the current
+    file.
     """
     if not running:
+        if active and current is not None and current.startswith(_HEADER_FIRST):
+            return current
         return None
     if current_body is not None and body_hash(current_body) == running:
         return current
@@ -665,7 +736,13 @@ def _switch_held(
     board, spec, body, new_hash, group, hand, raw, saved, remaining, place,
     *, state, host, coord, now, wait, running,
 ) -> ApplyResult:  # fmt: skip
-    """The switch while every place is held. Undoes what it did on any failure."""
+    """The switch while every place is held. Undoes what it did on any failure.
+
+    The board's own exporter must show its resources before the hand file is edited, so a new
+    exporter that does not come up never costs the host exporter (and its other boards) a
+    restart. A failure before anything changed is not recorded as failed: an exception there
+    (a read) is ``pending``, a fixed-phrase reason ``failed``; both are retried next run.
+    """
     path, unit = config_path(board), unit_name(board)
     done: set[str] = set()
     original: list[str] = []
@@ -688,6 +765,8 @@ def _switch_held(
             ok = host.systemctl("enable", unit) and host.systemctl("start", unit)
         if not ok:
             raise _Failed("exporter did not start")
+        if not coord.resources_ready(exporter_name(board), group, timeout=wait):
+            raise _Failed(f"exporter resources did not appear within {wait:g} s")
         done.add("hand")
         host.write_hand_file(hand.path, _dump(remaining))
         if remaining:
@@ -695,8 +774,6 @@ def _switch_held(
                 raise _Failed("host exporter did not restart")
         elif not host.stop_host_exporter(hand.unit):
             raise _Failed("host exporter did not stop")
-        if not coord.resources_ready(exporter_name(board), group, timeout=wait):
-            raise _Failed(f"exporter resources did not appear within {wait:g} s")
         for name in remaining:
             if not coord.resources_ready(hand.exporter, str(name), timeout=wait):
                 raise _Failed(f"host exporter resources did not appear within {wait:g} s")
@@ -704,16 +781,19 @@ def _switch_held(
         coord.set_matches(board, [f"{exporter_name(board)}/{group}/*"])
         coord.set_tags(board, expected_tags(spec))
     except Exception as e:  # noqa: BLE001 - every failure is undone; type name only
+        if not done:
+            # nothing changed: not recorded, so the next run tries again
+            if isinstance(e, _Failed):
+                log.warning("switch %s failed: %s; nothing was changed", board, e)
+                return ApplyResult(board, FAILED, str(e), running)
+            reason = f"reading the host failed ({type(e).__name__})"
+            log.warning("switch %s: %s; nothing was changed", board, reason)
+            return ApplyResult(board, PENDING, reason, running)
         reason = _reason(e, "switch")
-        if done:
-            log.warning("switch %s failed: %s; putting the hand file back", board, reason)
-            problems = _undo_switch(
-                board, host, coord, hand, raw, original, original_tags, done, unit
-            )
-            if problems:
-                reason = "; ".join([reason, *problems])
-        else:
-            log.warning("switch %s failed: %s; nothing was changed", board, reason)
+        log.warning("switch %s failed: %s; putting the hand file back", board, reason)
+        problems = _undo_switch(board, host, coord, hand, raw, original, original_tags, done, unit)
+        if problems:
+            reason = "; ".join([reason, *problems])
         state.record_failed(board, new_hash)
         _save(state, board)
         return ApplyResult(board, FAILED, reason, running)
@@ -867,9 +947,8 @@ def _revert_held(
         disabled = host.systemctl("disable", unit)
         if not (stopped and disabled):
             raise _Failed("exporter did not stop")
-        for pattern in patterns:
-            parts = pattern.split("/")
-            if len(parts) >= 2 and not coord.resources_ready(parts[0], parts[1], timeout=wait):
+        for exporter, group in _revert_waits(patterns, merged):
+            if not coord.resources_ready(exporter, group, timeout=wait):
                 raise _Failed(f"host exporter resources did not appear within {wait:g} s")
         done.add("match")
         coord.set_matches(board, patterns)
@@ -893,6 +972,24 @@ def _revert_held(
     _save(state, board)
     log.info("stop managing %s: back on the host exporter", board)
     return ApplyResult(board, NOT_MANAGED, "", "")
+
+
+def _revert_waits(patterns: list[str], merged: dict | None) -> list[tuple[str, str]]:
+    """(exporter, group) pairs to wait for before the places are released.
+
+    The board's own groups from its saved match; and, when the hand file was rewritten and its
+    exporter restarted, every other group in it too (on a shared host the other boards' places
+    are held until their resources are back).
+    """
+    waits: list[tuple[str, str]] = []
+    for pattern in patterns:
+        parts = pattern.split("/")
+        if len(parts) >= 2 and (parts[0], parts[1]) not in waits:
+            waits.append((parts[0], parts[1]))
+    if merged is not None and waits:
+        exporter = waits[0][0]
+        waits += [(exporter, str(g)) for g in merged if (exporter, str(g)) not in waits]
+    return waits
 
 
 def _undo_revert(
