@@ -1,5 +1,6 @@
 import copy
 import json
+import logging
 import os
 import urllib.parse
 from pathlib import Path
@@ -249,6 +250,8 @@ def test_ingest_response_is_logged_and_summarised(env, monkeypatch, caplog):
         "proposals": {"created": 2, "updated": 0, "obsoleted": 1},
         "errors": ["proposals[0] (tlab/abc): bad op", "proposals[1] (tlab/def): bad op"],
     }
+    # Other test modules quiet the "adi_lg_plugins" logger at import; pin this one's level.
+    caplog.set_level(logging.WARNING, logger=cycle.log.name)
     result = cycle.run_cycle(_cfg())
     assert result.response == env.response
     warning = [r.getMessage() for r in caplog.records if "rejected part" in r.getMessage()]
