@@ -331,3 +331,115 @@ def test_ipv6_address_gives_no_set_ip(full):
     cfg = sdmux_config()
     cfg.groups["ZCU102_AD9081"]["NetworkService"]["address"] = "fd00::99"
     assert by_kind(run(full, cfg), "set-ip") == []
+
+
+# --- fill-template-vars: hand-only values reach NetBox before a board is managed ---
+
+
+def _hand(spec, resources=None):
+    """A deployed config for ``spec`` carrying extra hand-only resources."""
+    cfg = sdmux_config()
+    cfg.groups["ZCU102_AD9081"].update(resources or {})
+    return cfg
+
+
+def _fill(props):
+    found = by_kind(props, "fill-template-vars")
+    assert len(found) <= 1
+    return found[0] if found else None
+
+
+def test_hand_xsdb_path_proposed_as_template_var(full):
+    full["board_record"]["template_vars"] = {"root_target": 2}
+    cfg = _hand(
+        full,
+        {
+            "XilinxVivadoTool": {
+                "cls": "XilinxVivadoTool",
+                "vivado_path": "/tools/Xilinx/2025.1/Vivado",
+                "xsdb_path": "/opt/Xilinx/Vitis/bin/xsdb",
+                "version": "2023.2",
+            },
+            "TFTPServerResource": {"cls": "TFTPServerResource", "root": "/srv/tftp"},
+        },
+    )
+    prop = _fill(run(full, cfg))
+    assert prop is not None and prop.applicable
+    (op,) = prop.ops
+    assert op["op"] == "set_board" and op["board"] == "mini2"
+    # the whole dict is proposed: set_board replaces template_vars, so root_target stays
+    assert op["fields"]["template_vars"] == {
+        "root_target": 2,
+        "vivado_path": "/tools/Xilinx/2025.1/Vivado",
+        "xsdb_path": "/opt/Xilinx/Vitis/bin/xsdb",
+        "vivado_version": "2023.2",
+        "tftp_root": "/srv/tftp",
+    }
+    assert op["before"] == {"template_vars": {"root_target": 2}}
+    # idempotent
+    assert _fill(run(full, cfg)).fingerprint == prop.fingerprint
+
+
+def test_ha_delay_proposed_on_plug(full):
+    cfg = _hand(full, {"HomeAssistantOutlet": {"cls": "HomeAssistantOutlet", "delay": 8.0}})
+    prop = _fill(run(full, cfg))
+    assert prop is not None
+    (op,) = prop.ops
+    assert op == {
+        "op": "set_custom_field",
+        "model": "dcim.device",
+        "id": 21,
+        "field": "labgrid_power",
+        "before": {"type": "homeassistant", "entity_id": "switch.lab_outlet_4"},
+        "after": {"type": "homeassistant", "entity_id": "switch.lab_outlet_4", "delay": 8.0},
+    }
+
+
+def test_ha_delay_equal_to_default_is_not_proposed(full):
+    cfg = _hand(full, {"HomeAssistantOutlet": {"cls": "HomeAssistantOutlet", "delay": 5.0}})
+    assert _fill(run(full, cfg)) is None
+
+
+def test_board_location_proposed_from_place(full):
+    full["board_record"]["extra_tags"] = {"hdl-config": "m8_l4_vcxo122p88"}
+    tags = {**TAGS, "board-location": "washington"}
+    prop = _fill(run(full, sdmux_config(), tags=tags))
+    assert prop is not None
+    (op,) = prop.ops
+    assert op["fields"] == {
+        "extra_tags": {"hdl-config": "m8_l4_vcxo122p88", "board-location": "washington"}
+    }
+    assert op["before"] == {"extra_tags": {"hdl-config": "m8_l4_vcxo122p88"}}
+
+
+def test_managed_board_gets_no_fill_proposal(full):
+    full["managed"] = True
+    cfg = _hand(full, {"TFTPServerResource": {"cls": "TFTPServerResource", "root": "/srv/tftp"}})
+    assert _fill(run(full, cfg)) is None
+
+
+def test_no_proposal_when_render_already_matches(full):
+    assert _fill(run(full, sdmux_config())) is None
+
+
+def test_fill_never_proposes_secret_keyed_values(full):
+    cfg = _hand(
+        full,
+        {"TFTPServerResource": {"cls": "TFTPServerResource", "root": "/srv/tftp", "token": "x"}},
+    )
+    prop = _fill(run(full, cfg))
+    assert (
+        "token" not in json.dumps(prop.ops)
+        and "x" not in prop.ops[0]["fields"]["template_vars"].values()
+    )
+
+
+def test_fill_ops_pass_netbox_validator(full):
+    path = Path(os.environ["NETBOX_DUT_REPO"]) / "netbox_dut" / "proposals.py"
+    mod_spec = importlib.util.spec_from_file_location("netbox_dut_proposals2", path)
+    mod = importlib.util.module_from_spec(mod_spec)
+    mod_spec.loader.exec_module(mod)
+    cfg = _hand(full, {"HomeAssistantOutlet": {"cls": "HomeAssistantOutlet", "delay": 8.0}})
+    tags = {**TAGS, "board-location": "washington"}
+    prop = _fill(run(full, cfg, tags=tags))
+    assert len(prop.ops) == 2 and mod.validate_ops(prop.ops) == []

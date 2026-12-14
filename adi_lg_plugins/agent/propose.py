@@ -15,6 +15,7 @@ from pathlib import Path
 
 from adi_lg_plugins.agent.deployed import DeployedConfig
 from adi_lg_plugins.agent.redact import SECRET_KEY, redact
+from adi_lg_plugins.agent.render import RenderError, render_spec
 from adi_lg_plugins.tools.netbox.discover import HostHardware
 from adi_lg_plugins.tools.netbox.provision import template_resources
 
@@ -170,6 +171,114 @@ def _adopt(board, spec, res, place, setups, host_device, configs_dir, hardware) 
     )
 
 
+# Hand-config resource parameters a Task 9 template variable can carry: (class, param, variable).
+_CARRIED = (
+    ("XilinxVivadoTool", "vivado_path", "vivado_path"),
+    ("XilinxVivadoTool", "xsdb_path", "xsdb_path"),
+    ("XilinxVivadoTool", "version", "vivado_version"),
+    ("XilinxDeviceJTAG", "root_target", "root_target"),
+    ("XilinxDeviceJTAG", "microblaze_target", "microblaze_target"),
+    ("TFTPServerResource", "address", "tftp_address"),
+    ("TFTPServerResource", "port", "tftp_port"),
+    ("TFTPServerResource", "root", "tftp_root"),
+)
+HA_DELAY_DEFAULT = 5.0  # HomeAssistantOutlet.delay when the template leaves it out
+
+
+def _differs(found, rendered) -> bool:
+    return rendered is None or str(found) != str(rendered)
+
+
+def _fill(board, spec, res, place, deployed, hardware, configs_dir) -> Proposal | None:
+    """Hand-only values the render would drop, as template vars, a plug delay and a tag.
+
+    Only for a board NetBox does not manage yet: managing it applies the render, so what the
+    render lacks must be in NetBox first. Values are the hand config's, as found; a
+    secret-keyed key or a redacted value is never proposed.
+    """
+    record = spec.get("board_record")
+    if spec.get("managed", False) or record is None or not spec.get("setup"):
+        return None
+    try:
+        groups = render_spec(spec, hardware, configs_dir)
+    except RenderError:
+        return None  # nothing to compare with; check 1 reports the render failure
+    rendered: dict[str, dict] = {}
+    for group in groups.values():
+        for name, params in group.items():
+            if isinstance(params, dict):
+                rendered.setdefault(str(params.get("cls") or name), params)
+
+    def usable(key, value) -> bool:
+        return not _unset(value) and not SECRET_KEY.search(key) and value != "<redacted>"
+
+    new_vars: dict = {}
+    for cls, param, var in _CARRIED:
+        value = (res.get(cls) or {}).get(param)
+        if usable(var, value) and _differs(value, (rendered.get(cls) or {}).get(param)):
+            new_vars[var] = value
+
+    fields: dict = {}
+    before: dict = {}
+    ops: list[dict] = []
+    found: dict = {}
+    if new_vars:
+        old = dict(record.get("template_vars") or {})
+        fields["template_vars"] = {**old, **new_vars}  # set_board replaces the whole dict
+        before["template_vars"] = old
+        found.update(new_vars)
+
+    place_tag = ((place or {}).get("tags") or {}).get("board-location")
+    if place_tag and place_tag != (spec.get("tags") or {}).get("board-location"):
+        old = dict(record.get("extra_tags") or {})
+        fields["extra_tags"] = {**old, "board-location": place_tag}
+        before["extra_tags"] = old
+        found["board-location"] = place_tag
+    if fields:
+        ops.append({"op": "set_board", "board": board, "fields": fields, "before": before})
+
+    delay = (res.get("HomeAssistantOutlet") or {}).get("delay")
+    power = (spec.get("connections") or {}).get("power") or []
+    entry = power[0] if power else {}
+    settings = entry.get("settings")
+    if (
+        isinstance(delay, (int, float))
+        and not isinstance(delay, bool)
+        and isinstance(settings, dict)
+        and settings.get("type") == "homeassistant"
+        and isinstance(entry.get("device_id"), int)
+    ):
+        current = (rendered.get("HomeAssistantOutlet") or {}).get("delay", HA_DELAY_DEFAULT)
+        try:
+            differs = float(current) != float(delay)
+        except (TypeError, ValueError):
+            differs = True
+        if differs:
+            ops.append(
+                {
+                    "op": "set_custom_field",
+                    "model": "dcim.device",
+                    "id": entry["device_id"],
+                    "field": "labgrid_power",
+                    "before": dict(settings),
+                    "after": {**settings, "delay": delay},
+                }
+            )
+            found["delay"] = delay
+    if not ops:
+        return None
+    return Proposal(
+        board,
+        "fill-template-vars",
+        f"Record values only the hand-written config of {board} has ({', '.join(sorted(found))}) "
+        "so that managing the board does not remove them",
+        found=found,
+        netbox={k: v for k, v in before.items()},
+        ops=ops,
+        applicable=True,
+    )
+
+
 def proposals_for(
     board: str,
     spec: dict | None,
@@ -310,4 +419,7 @@ def proposals_for(
                 netbox={"jtag": None},
             )
         )
+    fill = _fill(board, spec, res, place, deployed, hardware, exporter_configs_dir)
+    if fill:
+        out.append(fill)
     return out
