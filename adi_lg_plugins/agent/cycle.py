@@ -187,9 +187,16 @@ def _check_board(
             rendered = render_spec(spec, hardware, cfg.exporter_configs_dir)
         except Exception as e:  # noqa: BLE001 - the type only: a message may quote the spec
             rendered, render_error = None, type(e).__name__
+        exporter = deployed_cfg.exporter if deployed_cfg else None
+        if (
+            spec.get("managed")
+            and deployed_cfg
+            and deployed_cfg.path == f"{apply.LABGRID_DIR}/{name}.yaml"
+        ):
+            exporter = apply.exporter_name(name)  # the agent's own exporter
         level1 = checks.check_records(
             spec, rendered, deployed_cfg, groups, place, catalog,
-            places_known=places_known, render_error=render_error,
+            places_known=places_known, render_error=render_error, exporter=exporter,
         )  # fmt: skip
         level2 = checks.check_hardware(
             spec, hardware, resources, deployed_cfg.exporter if deployed_cfg else None, groups

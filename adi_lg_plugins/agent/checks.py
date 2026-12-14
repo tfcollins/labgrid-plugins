@@ -71,6 +71,40 @@ def _by_class(resources: dict) -> dict[str, list[dict]]:
     return result
 
 
+def _names_by_class(resources: dict) -> dict[str, set[str]]:
+    """{class: {resource names}} for one set of groups' resources."""
+    result: dict[str, set[str]] = {}
+    for name, params in resources.items():
+        cls = str(params.get("cls", name)) if isinstance(params, dict) else str(name)
+        result.setdefault(cls, set()).add(str(name))
+    return result
+
+
+def _check_names(rendered: dict, deployed: DeployedConfig, groups: list[str]) -> Item | None:
+    """DRIFT when, for some class, the rendered and deployed resource names differ."""
+    want: dict[str, set[str]] = {}
+    for resources in rendered.values():
+        for cls, names in _names_by_class(resources).items():
+            want.setdefault(cls, set()).update(names)
+    have: dict[str, set[str]] = {}
+    for g in groups:
+        for cls, names in _names_by_class(deployed.groups.get(g) or {}).items():
+            have.setdefault(cls, set()).update(names)
+    classes = [c for c in sorted(set(want) | set(have)) if want.get(c, set()) != have.get(c, set())]
+    if not classes:
+        return None
+
+    def show(side: dict[str, set[str]]) -> str:
+        return "; ".join(f"{c}: {', '.join(sorted(side.get(c, set()))) or '-'}" for c in classes)
+
+    return Item(
+        "config",
+        "names",
+        DRIFT,
+        f"resource names differ: rendered {show(want)}, deployed {show(have)}",
+    )
+
+
 def _key(params: dict) -> str:
     return json.dumps(params, sort_keys=True, default=str)
 
@@ -133,7 +167,8 @@ def _check_config(rendered, deployed, groups, render_error: str | None = None) -
     items = [
         _compare_class(c, want.get(c, []), have.get(c, [])) for c in sorted(set(want) | set(have))
     ]
-    bad = [i for i in items if i.status != PASS]
+    names = _check_names(rendered, deployed, groups)
+    bad = [i for i in items if i.status != PASS] + ([names] if names else [])
     if bad:
         return bad
     return [Item("config", "config", PASS, "rendered and deployed resources match")]
@@ -166,7 +201,13 @@ def _check_tags(spec: dict, place: dict | None, places_known: bool) -> list[Item
     return items or [Item("tags", "tags", PASS, "the spec implies no tags")]
 
 
-def _check_place(spec: dict, place: dict | None, places_known: bool) -> Item:
+def _check_place(
+    spec: dict,
+    place: dict | None,
+    places_known: bool,
+    exporter: str | None = None,
+    groups: list[str] | None = None,
+) -> Item:
     name = spec.get("board") or "place"
     if place is None:
         if not places_known:
@@ -174,7 +215,27 @@ def _check_place(spec: dict, place: dict | None, places_known: bool) -> Item:
         return Item("place", name, DRIFT, "place does not exist on the coordinator")
     if not place.get("matches"):
         return Item("place", name, DRIFT, "place exists but has no matches")
-    return Item("place", name, PASS, "place exists and has matches")
+    matches = place["matches"]
+    if len(matches) != 1:
+        return Item("place", name, DRIFT, f"place has {len(matches)} matches, expected exactly one")
+    (match,) = matches
+    if match.get("rename"):
+        return Item("place", name, DRIFT, "the place match renames the resource")
+    if exporter is not None and match.get("exporter") != exporter:
+        return Item(
+            "place",
+            name,
+            DRIFT,
+            f"place match is for exporter {match.get('exporter')}, expected {exporter}",
+        )
+    if groups and match.get("group") not in groups:
+        return Item(
+            "place",
+            name,
+            DRIFT,
+            f"place match group {match.get('group')} is not a deployed group ({', '.join(groups)})",
+        )
+    return Item("place", name, PASS, "place has one match for the deployed exporter group")
 
 
 def _check_catalog(spec: dict, catalog: dict | None) -> Item:
@@ -210,12 +271,15 @@ def check_records(
     catalog: dict | None,
     places_known: bool = True,
     render_error: str | None = None,
+    exporter: str | None = None,
 ) -> Outcome:
     """Level 1: NetBox, the rendered exporter config, the place and the catalog agree.
 
-    ``places_known`` is False when the coordinator could not be asked, so a missing
-    place is ``unknown`` rather than ``drift``. ``render_error`` is the type name of an
-    exception the renderer raised, shown in the config item.
+        ``places_known`` is False when the coordinator could not be asked, so a missing
+        place is ``unknown`` rather than ``drift``. ``render_error`` is the type name of an
+        exception the renderer raised, shown in the config item. ``exporter`` is the exporter
+    name the place's one match must name (``dut-<board>`` for a switched board); None skips
+    only that equality.
     """
     items: list[Item] = []
     missing = spec.get("missing") or []
@@ -227,7 +291,7 @@ def check_records(
         )
     items += _check_config(rendered, deployed, groups, render_error)
     items += _check_tags(spec, place, places_known)
-    items.append(_check_place(spec, place, places_known))
+    items.append(_check_place(spec, place, places_known, exporter, groups))
     items.append(_check_catalog(spec, catalog))
     return _outcome(1, items)
 
