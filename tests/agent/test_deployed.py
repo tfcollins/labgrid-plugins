@@ -457,3 +457,20 @@ def test_named_resources_keep_both_in_comparison(tmp_path):
     by_class = _by_class(cfg.groups["vpk180"])
     assert sorted(p["address"] for p in by_class["NetworkService"]) == ["10.0.0.6", "10.0.0.7"]
     assert set(_resources(cfg, ["vpk180"])) == {"HomeAssistantOutlet", "NetworkService"}
+
+
+# --- R11: the unit that runs a config ----------------------------------------------------------
+
+
+def test_unit_names_the_unit_that_runs_the_config():
+    got = find_deployed(MINI2, hostname="mini2", is_active=lambda unit, home: home is not None)
+    assert by_path(got, "/etc/labgrid/exporter.yaml").unit == "labgrid-exporter.service"
+    assert by_path(got, "/home/u/.config/labgrid/exporter.yaml").unit == (
+        "labgrid-exporter-mini2.service"
+    )
+
+
+def test_unit_is_none_without_a_unit():
+    assert DeployedConfig("/p", None, {}).unit is None
+    unnamed = [d for d in find_deployed(ROOT) if d.exporter is None]
+    assert unnamed and all(d.unit is None for d in unnamed)

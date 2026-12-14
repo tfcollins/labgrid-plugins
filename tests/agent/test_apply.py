@@ -26,6 +26,8 @@ class FakeHost:
         self.active = dict(active or {})
         self.calls = []
         self.systemctl_ok = True
+        self.host_exporter_ok = True
+        self.enabled = {}  # unit -> enabled, for the host exporter unit
         self.raise_on = {}  # method name -> exception
 
     def _call(self, *call):
@@ -60,9 +62,38 @@ class FakeHost:
         self._call("unit_active", unit)
         return self.active.get(unit, False)
 
+    def write_hand_file(self, path, text):
+        self._call("write_hand_file", path)
+        self.files[path] = text
+
+    def restart_host_exporter(self, unit):
+        self._call("restart_host_exporter", unit)
+        if not self.host_exporter_ok:
+            return False
+        self.active[unit] = True
+        self.enabled[unit] = True
+        return True
+
+    def stop_host_exporter(self, unit):
+        self._call("stop_host_exporter", unit)
+        if not self.host_exporter_ok:
+            return False
+        self.active[unit] = False
+        self.enabled[unit] = False
+        return True
+
     def changes(self):
         """Calls that change the host."""
-        return [c for c in self.calls if c[0] in ("write_atomic", "move", "systemctl")]
+        return [c for c in self.calls if c[0] in self.CHANGES]
+
+    CHANGES = (
+        "write_atomic",
+        "move",
+        "systemctl",
+        "write_hand_file",
+        "restart_host_exporter",
+        "stop_host_exporter",
+    )
 
 
 class FakeCoord:
@@ -70,7 +101,9 @@ class FakeCoord:
         self.places = copy.deepcopy(places or {})
         self.calls = []
         self.acquire_ok = True
+        self.refuse = set()  # place names whose acquire answers 409
         self.ready = True
+        self.not_ready = set()  # (exporter, group) pairs that never show their resources
         self.raise_on = {}
 
     def _call(self, *call):
@@ -85,7 +118,7 @@ class FakeCoord:
 
     def acquire(self, name):
         self._call("acquire", name)
-        if not self.acquire_ok:
+        if not self.acquire_ok or name in self.refuse:
             return False
         self.places[name]["acquired"] = "agent"
         return True
@@ -108,7 +141,7 @@ class FakeCoord:
 
     def resources_ready(self, exporter, group, timeout):
         self._call("resources_ready", exporter, group, timeout)
-        return self.ready
+        return self.ready and (exporter, group) not in self.not_ready
 
     def names(self):
         return [c[0] for c in self.calls]
