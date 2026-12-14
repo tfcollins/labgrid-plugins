@@ -668,3 +668,17 @@ def test_the_lock_is_held_for_the_whole_apply_step(new_board, monkeypatch):
     assert seen == ["held"]
     with open(lock) as other:  # released afterwards
         fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_unrenderable_board_is_failed_and_nothing_is_written(new_board):
+    """A spec the renderer refuses (e.g. a JTAG serial_path that isn't a cable serial)."""
+    rig = new_board
+    spec = rig.spec(managed=True)
+    spec["connections"]["jtag"] = {"dut_port": "JTAG", "serial_path": "/dev/ttyUSB3"}
+    result = rig.run()
+    (entry,) = _applies(result)
+    assert entry["status"] == "failed"
+    assert entry["message"] == "the board spec could not be rendered (RenderError)"
+    assert "/dev/ttyUSB3" not in json.dumps(entry)
+    assert not (rig.root / GEN).exists()
+    assert rig.system.sudo_calls() == [] and rig.coord.writes() == []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import posixpath
 import re
 from pathlib import Path
@@ -67,11 +68,12 @@ def template_context(spec: dict, hardware: HostHardware | None) -> dict:
     if isinstance(jtag, dict):
         derived["jtag"] = True  # soc-sdmux exports JTAG and Vivado only for such a board
         serial = jtag.get("serial_path")
-        # Only a cable serial XilinxDeviceJTAG accepts: a device path or a label with
-        # spaces would make the client refuse the resource, so it is left out (check 1
-        # still shows the difference from a hand config).
-        if isinstance(serial, str) and _JTAG_SERIAL.fullmatch(serial):
-            derived["jtag_serial"] = serial
+        if serial not in (None, ""):
+            # Only a cable serial XilinxDeviceJTAG accepts. Dropping anything else would
+            # unpin the cable on a host with several, so the board fails to render instead.
+            if not _JTAG_SERIAL.fullmatch(str(serial)):
+                raise RenderError("JTAG serial_path is not a cable serial")
+            derived["jtag_serial"] = str(serial)
     sd = (conns.get("sd") or {}).get("settings") or {}
     derived["sdmux_path"] = sd.get("sdmux_path")
     derived["boot_partition"] = sd.get("boot_partition")
@@ -102,7 +104,39 @@ def template_context(spec: dict, hardware: HostHardware | None) -> dict:
     if ctx.get("vivado_path"):
         for key, value in _vivado_facts(str(ctx["vivado_path"]), hardware).items():
             ctx.setdefault(key, value)
+    _check_numbers(ctx)
     return ctx
+
+
+def _set(value) -> bool:
+    return value not in (None, "")
+
+
+def _check_numbers(ctx: dict) -> None:
+    """Refuse numbers Jinja's ``| float`` / ``| int`` would silently turn into 0.
+
+    A mistyped Home Assistant ``delay`` would otherwise power-cycle with no pause, and a
+    bad ``tftp_port`` serve on port 0. The message names the key, never the value.
+    """
+    power = POWER_TYPES.get(ctx.get("power"))
+    for f in power.fields if power else ():
+        if f.kind == "float" and _set(ctx.get(f.var)):
+            try:
+                number = float(ctx[f.var])
+            except (TypeError, ValueError):
+                number = None
+            if (
+                isinstance(ctx[f.var], bool)
+                or number is None
+                or not math.isfinite(number)
+                or number < 0
+            ):
+                raise RenderError(f"power setting {f.param} is not a number of seconds")
+    port = ctx.get("tftp_port")
+    if _set(port):
+        text = str(port).strip()
+        if isinstance(port, bool) or not text.isdigit() or not 1 <= int(text) <= 65535:
+            raise RenderError("template var tftp_port is not a port number (1-65535)")
 
 
 def _template_path(spec: dict, exporter_configs_dir: Path) -> Path:
@@ -128,8 +162,9 @@ def render_spec(
     ever ``{{ env["VAR"] }}`` references in a rendered spec, never values).
     """
     path = _template_path(spec, exporter_configs_dir)
+    context = template_context(spec, hardware)  # raises RenderError itself, names only
     try:
-        text = provision.render_text(path, template_context(spec, hardware), sandboxed=True)
+        text = provision.render_text(path, context, sandboxed=True)
     except RuntimeError as e:  # missing field / unknown include: names, never rendered text
         raise RenderError(str(e)) from e
     except Exception as e:  # noqa: BLE001 - sandbox or syntax errors may quote template text

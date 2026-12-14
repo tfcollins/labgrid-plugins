@@ -242,12 +242,53 @@ def test_jtag_connection_without_serial_renders_no_serial(spec):
     assert "serial" not in _group(spec)["XilinxDeviceJTAG"]
 
 
-@pytest.mark.parametrize("value", ["/dev/ttyUSB3", "cable 1", None, 12])
-def test_jtag_serial_the_resource_would_refuse_is_left_out(spec, value):
+@pytest.mark.parametrize("value", ["/dev/ttyUSB3", "cable 1", "x/../y"])
+def test_jtag_serial_the_resource_would_refuse_fails_the_render(spec, value):
+    """Dropping it would unpin the cable on a host with several: the board fails instead."""
+    _spec_for(spec, "zynqmp-jtag")
+    spec["connections"]["jtag"] = {**JTAG_CONN, "serial_path": value}
+    with pytest.raises(render.RenderError, match="^JTAG serial_path is not a cable serial$"):
+        render.render_spec(spec, None, CONFIGS)
+    with pytest.raises(render.RenderError):
+        render.template_context(spec, None)
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_jtag_without_serial_renders_no_serial(spec, value):
     _spec_for(spec, "zynqmp-jtag")
     spec["connections"]["jtag"] = {**JTAG_CONN, "serial_path": value}
     assert "jtag_serial" not in render.template_context(spec, None)
     assert "serial" not in _group(spec)["XilinxDeviceJTAG"]
+
+
+@pytest.mark.parametrize("delay", ["five", "5s", "nan", "inf", "-1", True, [5]])
+def test_bad_homeassistant_delay_fails_the_render(spec, delay):
+    spec["connections"]["power"][0]["settings"]["delay"] = delay
+    with pytest.raises(render.RenderError) as e:
+        render.render_spec(spec, None, CONFIGS)
+    assert str(e.value) == "power setting delay is not a number of seconds"
+
+
+def test_bad_delay_in_template_vars_fails_the_render(spec):
+    spec["template_vars"] = {"power_delay": "x"}
+    with pytest.raises(render.RenderError, match="delay"):
+        render.render_spec(spec, None, CONFIGS)
+
+
+@pytest.mark.parametrize("port", ["tftp", "69.5", 69.5, "0", 0, "70000", "-1", True])
+def test_bad_tftp_port_fails_the_render(spec, port):
+    _spec_for(spec, "soc-tftp")
+    spec["template_vars"]["tftp_port"] = port
+    with pytest.raises(render.RenderError) as e:
+        render.render_spec(spec, None, CONFIGS)
+    assert str(e.value) == "template var tftp_port is not a port number (1-65535)"
+
+
+@pytest.mark.parametrize("port", [69, "69", " 3069 ", 65535])
+def test_good_tftp_port_renders_as_int(spec, port):
+    _spec_for(spec, "soc-tftp")
+    spec["template_vars"]["tftp_port"] = port
+    assert _group(spec)["TFTPServerResource"]["port"] == int(str(port))
 
 
 def test_soc_sdmux_exports_jtag_and_vivado_with_a_jtag_connection(spec):
