@@ -155,3 +155,237 @@ def test_wizard_made_plug_renders_its_outlet_from_the_outlet_name(
     ]
     resource = render.render_spec(spec, None, CONFIGS)["ZCU102_AD9081"][cls]
     assert resource[param] == value
+
+
+# --- Task 9: templates render what the hand configs have -------------------------------
+
+TEMPLATES = sorted(p.stem for p in (CONFIGS / "templates").glob("*.yaml"))
+JTAG_TEMPLATES = ["fabric-jtag", "soc-tftp", "zynqmp-jtag"]
+# The four templates that had no KuiperRelease before; sdmux/ssh/tftp always export one.
+NEW_KUIPER_TEMPLATES = ["fabric-jtag", "rpi-ssh", "soc-selmap", "zynqmp-jtag"]
+# What every template rendered before the new variables existed (see the test below).
+BEFORE = Path(__file__).parent / "rendered_without_new_vars.json"
+FABRIC_VARS = {"bitstream_path": "/srv/system_top.bit", "kernel_path": "/srv/simpleImage.strip"}
+JTAG_SERIAL = "210308AB1234"
+JTAG_CONN = {
+    "dut_port": "JTAG",
+    "device": "console-exporter",
+    "port": "jtag0",
+    "port_id": 9,
+    "serial_path": JTAG_SERIAL,
+}
+
+
+def _spec_for(spec, template, *, kuiper=True):
+    spec["setup"]["template"] = template
+    spec["template_vars"] = dict(FABRIC_VARS)
+    if not kuiper:
+        spec["boot_files"] = {}
+    return spec
+
+
+def _group(spec, hardware=None, redact=True):
+    groups = render.render_spec(spec, hardware, CONFIGS, redact=redact)
+    assert len(groups) == 1
+    return next(iter(groups.values()))
+
+
+@pytest.mark.parametrize("case", sorted(json.loads(BEFORE.read_text())))
+def test_existing_template_output_unchanged_without_new_vars(spec, case):
+    """A spec that sets none of the new variables renders exactly what it did before them.
+
+    ``rendered_without_new_vars.json`` was rendered from the templates as they were before
+    the JTAG serial, Vivado facts, HA delay, TFTP and Kuiper variables were added.
+    """
+    template, variant = case.split("/")
+    _spec_for(spec, template, kuiper=variant == "kuiper")
+    want = json.loads(BEFORE.read_text())[case]
+    assert render.render_spec(spec, None, CONFIGS) == want
+
+
+@pytest.mark.parametrize("template", TEMPLATES)
+def test_new_variables_add_no_required_field(template):
+    """add-hardware asks for these; a new optional variable must not become required."""
+    from adi_lg_plugins.tools.netbox import provision
+
+    required = provision.required_template_vars(CONFIGS / "templates" / f"{template}.yaml")
+    want = {"target_ip"} | (
+        {"bitstream_path", "kernel_path"} if template == "fabric-jtag" else set()
+    )
+    assert required == want
+
+
+def test_template_context_jtag_serial(spec):
+    assert "jtag_serial" not in render.template_context(spec, None)
+    spec["connections"]["jtag"] = dict(JTAG_CONN)
+    ctx = render.template_context(spec, None)
+    assert ctx["jtag_serial"] == JTAG_SERIAL
+    assert ctx["jtag"] is True
+
+
+@pytest.mark.parametrize("template", [*JTAG_TEMPLATES, "soc-sdmux"])
+def test_jtag_serial_rendered_when_set(spec, template):
+    _spec_for(spec, template)
+    spec["connections"]["jtag"] = dict(JTAG_CONN)
+    assert _group(spec)["XilinxDeviceJTAG"]["serial"] == JTAG_SERIAL
+
+
+@pytest.mark.parametrize("template", JTAG_TEMPLATES)
+def test_jtag_serial_absent_when_unset(spec, template):
+    _spec_for(spec, template)
+    assert "serial" not in _group(spec)["XilinxDeviceJTAG"]
+
+
+def test_jtag_connection_without_serial_renders_no_serial(spec):
+    _spec_for(spec, "zynqmp-jtag")
+    spec["connections"]["jtag"] = {**JTAG_CONN, "serial_path": ""}
+    assert "serial" not in _group(spec)["XilinxDeviceJTAG"]
+
+
+def test_soc_sdmux_exports_jtag_and_vivado_with_a_jtag_connection(spec):
+    _spec_for(spec, "soc-sdmux")
+    assert not {"XilinxDeviceJTAG", "XilinxVivadoTool"} & set(_group(spec))
+    spec["connections"]["jtag"] = {**JTAG_CONN, "serial_path": ""}
+    group = _group(spec)
+    assert group["XilinxDeviceJTAG"] == {"cls": "XilinxDeviceJTAG", "root_target": 1}
+    assert group["XilinxVivadoTool"]["vivado_path"] == "/tools/Xilinx/2025.1/Vivado"
+
+
+VIVADO = HostHardware(
+    vivado=(
+        VivadoInstall("/tools/Xilinx/2025.1/Vivado", True),
+        VivadoInstall("/tools/Xilinx/2023.2/Vivado", True),
+    )
+)
+
+
+def test_vivado_facts_from_host_scan(spec):
+    ctx = render.template_context(spec, VIVADO)
+    assert ctx["vivado_path"] == "/tools/Xilinx/2025.1/Vivado"
+    assert ctx["vivado_version"] == "2025.1"
+    assert ctx["xsdb_path"] == "/tools/Xilinx/2025.1/Vitis/bin/xsdb"
+
+
+def test_vivado_facts_follow_a_template_vars_vivado_path(spec):
+    spec["template_vars"] = {"vivado_path": "/tools/Xilinx/2023.2/Vivado"}
+    ctx = render.template_context(spec, VIVADO)
+    assert ctx["vivado_version"] == "2023.2"
+    assert ctx["xsdb_path"] == "/tools/Xilinx/2023.2/Vitis/bin/xsdb"
+    # A path the scan didn't find: nothing from the scan is paired with it.
+    spec["template_vars"] = {"vivado_path": "/custom/Vivado"}
+    ctx = render.template_context(spec, VIVADO)
+    assert "vivado_version" not in ctx and "xsdb_path" not in ctx
+
+
+def test_vivado_facts_template_vars_override_the_scan(spec):
+    spec["template_vars"] = {"vivado_version": "2025.1.1", "xsdb_path": "/opt/xsdb"}
+    ctx = render.template_context(spec, VIVADO)
+    assert ctx["vivado_version"] == "2025.1.1"
+    assert ctx["xsdb_path"] == "/opt/xsdb"
+
+
+def test_vivado_facts_need_an_install_with_xsdb(spec):
+    hw = HostHardware(vivado=(VivadoInstall("/tools/Xilinx/2025.1/Vivado", False),))
+    ctx = render.template_context(spec, hw)
+    assert not {"vivado_path", "vivado_version", "xsdb_path"} & set(ctx)
+
+
+@pytest.mark.parametrize("template", JTAG_TEMPLATES)
+def test_vivado_version_and_xsdb_path_rendered_when_set(spec, template):
+    _spec_for(spec, template)
+    tool = _group(spec, VIVADO)["XilinxVivadoTool"]
+    assert tool["version"] == "2025.1"
+    assert tool["xsdb_path"] == "/tools/Xilinx/2025.1/Vitis/bin/xsdb"
+    assert "version" not in _group(spec)["XilinxVivadoTool"]
+
+
+def test_vivado_version_renders_as_a_string(spec):
+    _spec_for(spec, "zynqmp-jtag")
+    spec["template_vars"]["vivado_version"] = 2023.2
+    assert _group(spec)["XilinxVivadoTool"]["version"] == "2023.2"
+
+
+@pytest.mark.parametrize("delay", [2, "2.5", 7.0])
+def test_homeassistant_delay_rendered_when_set(spec, delay):
+    spec["connections"]["power"][0]["settings"]["delay"] = delay
+    outlet = _group(spec)["HomeAssistantOutlet"]
+    assert outlet["delay"] == float(delay)
+    assert isinstance(outlet["delay"], float)
+    assert outlet["token"] == "<redacted>"
+
+
+def test_homeassistant_delay_absent_when_unset(spec):
+    assert "delay" not in _group(spec)["HomeAssistantOutlet"]
+    spec["connections"]["power"][0]["settings"]["delay"] = ""
+    assert "delay" not in _group(spec)["HomeAssistantOutlet"]
+
+
+def test_tftp_server_resource_from_template_vars(spec):
+    _spec_for(spec, "soc-tftp")
+    assert "TFTPServerResource" not in _group(spec)
+    spec["template_vars"].update(tftp_address="10.0.0.156", tftp_port="69", tftp_root="/srv/tftp")
+    assert _group(spec)["TFTPServerResource"] == {
+        "cls": "TFTPServerResource",
+        "address": "10.0.0.156",
+        "port": 69,
+        "root": "/srv/tftp",
+    }
+
+
+def test_tftp_server_resource_renders_only_the_keys_set(spec):
+    _spec_for(spec, "soc-tftp")
+    spec["template_vars"]["tftp_root"] = "/var/lib/tftpboot"
+    assert _group(spec)["TFTPServerResource"] == {
+        "cls": "TFTPServerResource",
+        "root": "/var/lib/tftpboot",
+    }
+
+
+@pytest.mark.parametrize("template", TEMPLATES)
+def test_kuiper_release_in_every_template_when_set(spec, template):
+    _spec_for(spec, template)
+    kuiper = _group(spec)["KuiperRelease"]
+    bf = spec["boot_files"]
+    assert kuiper["release_version"] == bf["kuiper_release"]
+    assert kuiper["BOOTBIN_path"] == bf["kuiper_bootbin"]
+    assert kuiper["device_tree_path"] == bf["kuiper_devicetree"]
+    assert kuiper["kernel_path"] == bf["kuiper_kernel"]
+
+
+@pytest.mark.parametrize("template", NEW_KUIPER_TEMPLATES)
+def test_kuiper_release_absent_when_unset(spec, template):
+    _spec_for(spec, template, kuiper=False)
+    assert "KuiperRelease" not in _group(spec)
+
+
+def test_sdmux_paths_from_the_sd_connection_settings(spec):
+    spec["connections"]["sd"]["settings"].update(sdmux_path="/dev/sg3", use_with_sdmux=False)
+    group = _group(spec)
+    assert group["USBSDMuxDevice"]["control_path"] == "/dev/sg3"
+    assert group["MassStorageDevice"]["use_with_sdmux"] is False
+
+
+@pytest.mark.parametrize(("value", "want"), [(True, True), ("false", False), ("True", True)])
+def test_use_with_sdmux_setting_is_a_bool(spec, value, want):
+    spec["connections"]["sd"]["settings"]["use_with_sdmux"] = value
+    assert _group(spec)["MassStorageDevice"]["use_with_sdmux"] is want
+
+
+@pytest.mark.parametrize("template", TEMPLATES)
+def test_every_new_variable_set_gives_valid_resources(spec, template):
+    """The client builds ADI resources from these params; a wrong type fails there."""
+    from labgrid import Target
+    from labgrid.factory import target_factory
+
+    import adi_lg_plugins  # noqa: F401 - registers the ADI resources
+
+    _spec_for(spec, template)
+    spec["connections"]["jtag"] = dict(JTAG_CONN)
+    spec["connections"]["power"][0]["settings"]["delay"] = "3"
+    spec["connections"]["sd"]["settings"]["use_with_sdmux"] = True
+    spec["template_vars"].update(tftp_address="10.0.0.156", tftp_port=69, tftp_root="/srv/tftp")
+    for name, params in _group(spec, VIVADO, redact=False).items():
+        params = dict(params)
+        cls = target_factory.resources[params.pop("cls")]
+        if cls.__module__.startswith("adi_lg_plugins"):
+            cls(Target(f"t9-{template}-{name}"), name=None, **params)

@@ -367,3 +367,59 @@ def test_template_resources_lists_the_classes_a_template_exports(template, jtag)
 
     assert "RawSerialPort" in resources
     assert ("XilinxDeviceJTAG" in resources) == jtag
+
+
+def test_template_resources_leaves_out_conditional_resources(tmp_path):
+    """A resource a template exports only when a variable is set isn't one it needs."""
+    path = tmp_path / "t.yaml"
+    path.write_text(
+        "G:\n"
+        "  RawSerialPort:\n"
+        "    cls: RawSerialPort\n"
+        "{%- if (kuiper_release | default('')) != '' %}\n"
+        "  KuiperRelease:\n"
+        "    cls: KuiperRelease\n"
+        "{%- if (x | default('')) != '' %}\n"
+        "    x: 1\n"
+        "{%- endif %}\n"
+        "{%- endif %}\n"
+        "  XilinxVivadoTool:\n"
+        "    cls: XilinxVivadoTool\n"
+        "{%- if (v | default('')) != '' %}\n"
+        "    version: v\n"
+        "{%- endif %}\n"
+    )
+    assert provision.template_resources(path) == {"RawSerialPort", "XilinxVivadoTool"}
+
+
+@pytest.mark.parametrize(
+    ("template", "conditional"),
+    [
+        ("soc-sdmux", {"XilinxDeviceJTAG", "XilinxVivadoTool"}),
+        ("soc-tftp", {"TFTPServerResource"}),
+        ("fabric-jtag", {"KuiperRelease"}),
+        ("zynqmp-jtag", {"KuiperRelease"}),
+    ],
+)
+def test_stock_templates_do_not_need_their_conditional_resources(template, conditional):
+    assert not provision.template_resources(TEMPLATES / f"{template}.yaml") & conditional
+
+
+def test_discover_template_vars_leaves_out_fields_of_an_off_flag():
+    """soc-sdmux's JTAG fields are asked only for a board with a JTAG cable."""
+    path = TEMPLATES / "soc-sdmux.yaml"
+    jtag_only = {"root_target", "jtag_serial", "vivado_path", "vivado_version", "xsdb_path"}
+    assert jtag_only | {"jtag"} <= provision.discover_template_vars(path)
+    off = provision.discover_template_vars(path, off=("jtag",))
+    assert not off & (jtag_only | {"jtag"})  # off renders as the flag's default, false
+    assert {"use_with_sdmux", "sdmux_path", "kuiper_release"} <= off
+
+
+def test_discover_template_vars_keeps_blocks_on_other_flags(tmp_path):
+    path = tmp_path / "t.yaml"
+    path.write_text(
+        "{% if a | default(none) %}{{ b }}"
+        "{%- if jtag | default(false) %}{{ c }}{% endif %}{{ d }}{% endif %}{{ e }}"
+    )
+    assert provision.discover_template_vars(path, off=("jtag",)) == {"a", "b", "d", "e"}
+    assert provision.discover_template_vars(path) == {"a", "b", "c", "d", "e", "jtag"}

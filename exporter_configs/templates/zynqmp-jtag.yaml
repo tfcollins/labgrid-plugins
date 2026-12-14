@@ -3,6 +3,7 @@
 ## For UltraScale+ boards in JTAG boot mode (ADRV9009-ZU11EG, ...). U-Boot is
 ## loaded over JTAG with xsdb; the boot artifacts are configured on the place
 ## (render-env), not here.
+## KuiperRelease is exported only when kuiper_release is set.
 ## Group naming convention: <CARRIER>_<CHIP>, from the carrier and chip fields.
 ## Comments use "##": labgrid renders this file as Jinja2, where a line starting
 ## with a single "#" is a template statement.
@@ -32,8 +33,23 @@
   XilinxDeviceJTAG:
     cls: XilinxDeviceJTAG
     root_target: {{ root_target | default(1) }}
+{%- if jtag_serial | default(none) %}
+    serial: {{ jtag_serial | default(none) | string | tojson }}
+{%- endif %}
   XilinxVivadoTool:
     cls: XilinxVivadoTool
     vivado_path: "{{ vivado_path | default('/tools/Xilinx/2025.1/Vivado') }}"
     xsdb_path: {{ xsdb_path | default(none) | tojson }}
+{%- if vivado_version | default(none) %}
+    version: {{ vivado_version | default(none) | string | tojson }}
+{%- endif %}
+{%- if kuiper_release | default(none) %}
+  KuiperRelease:
+    cls: KuiperRelease
+    release_version: {{ kuiper_release | default(none) | string | tojson }}
+    cache_path: /tmp/kuiper_cache
+    BOOTBIN_path: {{ kuiper_bootbin | default(none) | tojson }}
+    device_tree_path: {{ kuiper_devicetree | default(none) | tojson }}
+    kernel_path: {{ kuiper_kernel | default(none) | tojson }}
+{%- endif %}
 {% include "power/" ~ (power | default("vesync")) ~ ".yaml" %}

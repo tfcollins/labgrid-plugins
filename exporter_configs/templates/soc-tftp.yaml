@@ -2,7 +2,8 @@
 ## boot-strategy: BootFPGASoCTFTP
 ## For Zynq / ZynqMP carriers (ZC706, ADRV9361, ...). U-Boot is started over JTAG
 ## when needed, then loads the kernel and device tree over TFTP; the client
-## serves the files, so no TFTP resource is exported here.
+## serves the files, so no TFTP resource is exported here unless one of
+## tftp_address / tftp_port / tftp_root is set (a TFTP server on the exporter host).
 ## Group naming convention: <CARRIER>_<CHIP>, from the carrier and chip fields.
 ## Comments use "##": labgrid renders this file as Jinja2, where a line starting
 ## with a single "#" is a template statement.
@@ -32,10 +33,16 @@
   XilinxDeviceJTAG:
     cls: XilinxDeviceJTAG
     root_target: {{ root_target | default(1) }}
+{%- if jtag_serial | default(none) %}
+    serial: {{ jtag_serial | default(none) | string | tojson }}
+{%- endif %}
   XilinxVivadoTool:
     cls: XilinxVivadoTool
     vivado_path: "{{ vivado_path | default('/tools/Xilinx/2025.1/Vivado') }}"
     xsdb_path: {{ xsdb_path | default(none) | tojson }}
+{%- if vivado_version | default(none) %}
+    version: {{ vivado_version | default(none) | string | tojson }}
+{%- endif %}
   KuiperRelease:
     cls: KuiperRelease
     release_version: "{{ kuiper_release | default('2023_R2_P1') }}"
@@ -43,4 +50,17 @@
     BOOTBIN_path: {{ kuiper_bootbin | default(none) | tojson }}
     device_tree_path: {{ kuiper_devicetree | default(none) | tojson }}
     kernel_path: {{ kuiper_kernel | default(none) | tojson }}
+{%- if tftp_address | default(none) or tftp_port | default(none) or tftp_root | default(none) %}
+  TFTPServerResource:
+    cls: TFTPServerResource
+{%- if tftp_address | default(none) %}
+    address: {{ tftp_address | default(none) | string | tojson }}
+{%- endif %}
+{%- if tftp_port | default(none) %}
+    port: {{ tftp_port | default(none) | int }}
+{%- endif %}
+{%- if tftp_root | default(none) %}
+    root: {{ tftp_root | default(none) | string | tojson }}
+{%- endif %}
+{%- endif %}
 {% include "power/" ~ (power | default("vesync")) ~ ".yaml" %}
