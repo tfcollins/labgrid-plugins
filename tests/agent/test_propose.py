@@ -434,6 +434,7 @@ def test_fill_never_proposes_secret_keyed_values(full):
     )
 
 
+@pytest.mark.skipif(not os.environ.get("NETBOX_DUT_REPO"), reason="NETBOX_DUT_REPO not set")
 def test_fill_ops_pass_netbox_validator(full):
     path = Path(os.environ["NETBOX_DUT_REPO"]) / "netbox_dut" / "proposals.py"
     mod_spec = importlib.util.spec_from_file_location("netbox_dut_proposals2", path)
