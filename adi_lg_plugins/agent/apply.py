@@ -355,7 +355,9 @@ def _apply_held(
         reason = str(e) if isinstance(e, _Failed) else f"apply raised {type(e).__name__}"
         if touched:
             log.warning("apply %s failed: %s; rolling back", board, reason)
-            _rollback(board, host, path, unit, restore)
+            problem = _rollback(board, host, path, unit, restore)
+            if problem:
+                reason = f"{reason}; {problem}"
         else:
             log.warning("apply %s failed: %s; nothing was changed", board, reason)
         state.record_failed(board, new_hash)
@@ -386,17 +388,27 @@ def _rollback_text(
     return current
 
 
-def _rollback(board: str, host: HostOps, path: str, unit: str, restore: str | None) -> None:
-    """Put the previous config back and restart; without one, stop and disable the unit."""
+def _rollback(board: str, host: HostOps, path: str, unit: str, restore: str | None) -> str:
+    """Put the previous config back and restart; without one, stop and disable the unit.
+
+    Returns "" when the rollback worked, else a fixed phrase saying what did not.
+    """
     try:
         if restore is not None:
             host.write_atomic(path, restore)
-            host.systemctl("restart", unit)
+            if not host.systemctl("restart", unit):
+                log.warning("apply %s: rollback restart failed", board)
+                return "rollback did not restart"
         else:
-            host.systemctl("stop", unit)
-            host.systemctl("disable", unit)
+            stopped = host.systemctl("stop", unit)
+            disabled = host.systemctl("disable", unit)
+            if not (stopped and disabled):
+                log.warning("apply %s: rollback stop or disable failed", board)
+                return "rollback did not stop the exporter"
     except Exception as e:  # noqa: BLE001 - type name only
         log.warning("apply %s: rollback failed (%s)", board, type(e).__name__)
+        return f"rollback raised {type(e).__name__}"
+    return ""
 
 
 def _save(state: AgentState, board: str) -> None:

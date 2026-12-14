@@ -329,6 +329,46 @@ def test_systemctl_failure_rolls_back(spec, tmp_path):
     assert coord.names()[-1] == "release"
 
 
+def test_rollback_restart_failure_is_reported(spec, tmp_path, caplog):
+    old = make_body(spec)
+    host, state = deployed(spec, old, tmp_path)
+    old_text = host.files[PATH]
+    host.systemctl_ok = False  # neither the apply restart nor the rollback restart works
+    coord = FakeCoord(existing_place())
+    result = run(spec, make_body(spec, password="other"), state, host, coord)
+    assert result.status == "failed"
+    assert result.message == "exporter did not restart; rollback did not restart"
+    assert "rollback restart failed" in caplog.text
+    assert host.files[PATH] == old_text
+    assert [c for c in host.calls if c[0] == "systemctl"] == [
+        ("systemctl", "restart", UNIT),
+        ("systemctl", "restart", UNIT),
+    ]
+    assert coord.names()[-1] == "release"
+    assert coord.places[BOARD]["acquired"] is None
+
+
+def test_rollback_exception_is_reported(spec, tmp_path):
+    old = make_body(spec)
+    host, state = deployed(spec, old, tmp_path)
+    coord = FakeCoord(existing_place())
+    coord.ready = False
+    real = host.systemctl
+    calls = {"n": 0}
+
+    def systemctl(action, unit):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise OSError("s3cret")
+        return real(action, unit)
+
+    host.systemctl = systemctl
+    result = run(spec, make_body(spec, password="other"), state, host, coord)
+    assert result.message.endswith("; rollback raised OSError")
+    assert "s3cret" not in result.message
+    assert coord.names()[-1] == "release"
+
+
 def test_failed_new_board_stops_and_disables_unit(spec, tmp_path):
     body = make_body(spec)
     host = FakeHost()
