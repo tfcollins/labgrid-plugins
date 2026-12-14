@@ -83,8 +83,11 @@ On the exporter host, with labgrid-plugins installed in a virtualenv:
 2. Copy ``adi-lg-agent.service`` and ``adi-lg-agent.timer`` to ``/etc/systemd/system``. In the
    service, replace ``<user>`` in ``User=`` with the account that owns the exporter configs
    (and runs any user-level exporter unit), and point ``ExecStart=`` at that venv's
-   ``bin/adi-lg agent once`` (default ``/home/<user>/labgrid/agent-venv``). The unit is
-   sandboxed read-only (``ProtectSystem=strict``, ``ProtectHome=read-only``). That user must be
+   ``bin/adi-lg agent once`` (default ``/home/<user>/labgrid/agent-venv``). The unit is not
+   sandboxed (no ``NoNewPrivileges=``, ``ProtectSystem=`` or ``ProtectHome=``): to apply managed
+   boards the agent runs ``sudo -n systemctl`` on ``labgrid-exporter`` units and the hand-file
+   helper ``/usr/local/sbin/adi-lg-hand-file``, and writes ``/var/lib/labgrid``; a sudoers rule
+   limits it to exactly those. That user must be
    able to read the exporter units' ``EnvironmentFile=`` (usually
    ``/etc/default/labgrid-exporter``): systemd reads it as root, the agent does not.
 3. ``systemctl daemon-reload && systemctl enable --now adi-lg-agent.timer``.
