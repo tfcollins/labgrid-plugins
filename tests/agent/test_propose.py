@@ -425,7 +425,13 @@ def test_no_proposal_when_render_already_matches(full):
 def test_fill_never_proposes_secret_keyed_values(full):
     cfg = _hand(
         full,
-        {"TFTPServerResource": {"cls": "TFTPServerResource", "root": "/srv/tftp", "token": "x"}},
+        {
+            "TFTPServerResource": {
+                "cls": "TFTPServerResource",
+                "root": "/srv/tftp",
+                "token": "planted-secret-value",
+            }
+        },
     )
     prop = _fill(run(full, cfg))
     assert (
@@ -444,3 +450,30 @@ def test_fill_ops_pass_netbox_validator(full):
     tags = {**TAGS, "board-location": "washington"}
     prop = _fill(run(full, cfg, tags=tags))
     assert len(prop.ops) == 2 and mod.validate_ops(prop.ops) == []
+
+
+def test_applied_proposal_is_not_repeated(full):
+    cfg = _hand(
+        full,
+        {
+            "TFTPServerResource": {"cls": "TFTPServerResource", "root": "/srv/tftp"},
+            "HomeAssistantOutlet": {"cls": "HomeAssistantOutlet", "delay": 8.0},
+        },
+    )
+    tags = {**TAGS, "board-location": "washington"}
+    prop = _fill(run(full, cfg, tags=tags))
+    for op in prop.ops:  # what applying them leaves in NetBox
+        if op["op"] == "set_board":
+            full["board_record"].update(op["fields"])
+        else:
+            full["connections"]["power"][0]["settings"] = op["after"]
+    assert _fill(run(full, cfg, tags=tags)) is None
+
+
+def test_delay_summary_names_the_power_device_and_before(full):
+    cfg = _hand(full, {"HomeAssistantOutlet": {"cls": "HomeAssistantOutlet", "delay": 8.0}})
+    prop = _fill(run(full, cfg))
+    assert "pdu-homeassistant" in prop.summary and "every outlet" in prop.summary
+    assert prop.netbox["delay"] == "unset"
+    full["connections"]["power"][0]["settings"]["delay"] = 3.0
+    assert _fill(run(full, cfg)).netbox["delay"] == 3.0

@@ -13,9 +13,12 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import attr
+
 from adi_lg_plugins.agent.deployed import DeployedConfig
 from adi_lg_plugins.agent.redact import SECRET_KEY, redact
 from adi_lg_plugins.agent.render import RenderError, render_spec
+from adi_lg_plugins.resources.homeassistant import HomeAssistantOutlet
 from adi_lg_plugins.tools.netbox.discover import HostHardware
 from adi_lg_plugins.tools.netbox.provision import template_resources
 
@@ -182,14 +185,14 @@ _CARRIED = (
     ("TFTPServerResource", "port", "tftp_port"),
     ("TFTPServerResource", "root", "tftp_root"),
 )
-HA_DELAY_DEFAULT = 5.0  # HomeAssistantOutlet.delay when the template leaves it out
+HA_DELAY_DEFAULT = attr.fields(HomeAssistantOutlet).delay.default  # when the template omits it
 
 
 def _differs(found, rendered) -> bool:
     return rendered is None or str(found) != str(rendered)
 
 
-def _fill(board, spec, res, place, deployed, hardware, configs_dir) -> Proposal | None:
+def _fill(board, spec, res, place, hardware, configs_dir) -> Proposal | None:
     """Hand-only values the render would drop, as template vars, a plug delay and a tag.
 
     Only for a board NetBox does not manage yet: managing it applies the render, so what the
@@ -212,28 +215,38 @@ def _fill(board, spec, res, place, deployed, hardware, configs_dir) -> Proposal 
     def usable(key, value) -> bool:
         return not _unset(value) and not SECRET_KEY.search(key) and value != "<redacted>"
 
+    old_vars = dict(record.get("template_vars") or {})
     new_vars: dict = {}
     for cls, param, var in _CARRIED:
         value = (res.get(cls) or {}).get(param)
-        if usable(var, value) and _differs(value, (rendered.get(cls) or {}).get(param)):
+        if (
+            usable(var, value)
+            and _differs(value, (rendered.get(cls) or {}).get(param))
+            and old_vars.get(var) != value  # already in NetBox: the template just doesn't emit it
+        ):
             new_vars[var] = value
 
     fields: dict = {}
     before: dict = {}
     ops: list[dict] = []
     found: dict = {}
+    note = ""
     if new_vars:
-        old = dict(record.get("template_vars") or {})
-        fields["template_vars"] = {**old, **new_vars}  # set_board replaces the whole dict
-        before["template_vars"] = old
+        fields["template_vars"] = {**old_vars, **new_vars}  # set_board replaces the whole dict
+        before["template_vars"] = old_vars
         found.update(new_vars)
 
     place_tag = ((place or {}).get("tags") or {}).get("board-location")
-    if place_tag and place_tag != (spec.get("tags") or {}).get("board-location"):
-        old = dict(record.get("extra_tags") or {})
+    old = dict(record.get("extra_tags") or {})
+    if (
+        place_tag
+        and place_tag != (spec.get("tags") or {}).get("board-location")
+        and old.get("board-location") != place_tag
+    ):
         fields["extra_tags"] = {**old, "board-location": place_tag}
         before["extra_tags"] = old
         found["board-location"] = place_tag
+    netbox_state: dict = dict(before)
     if fields:
         ops.append({"op": "set_board", "board": board, "fields": fields, "before": before})
 
@@ -253,7 +266,7 @@ def _fill(board, spec, res, place, deployed, hardware, configs_dir) -> Proposal 
             differs = float(current) != float(delay)
         except (TypeError, ValueError):
             differs = True
-        if differs:
+        if differs and settings.get("delay") != delay:
             ops.append(
                 {
                     "op": "set_custom_field",
@@ -265,15 +278,20 @@ def _fill(board, spec, res, place, deployed, hardware, configs_dir) -> Proposal 
                 }
             )
             found["delay"] = delay
+            plug = entry.get("device") or entry["device_id"]
+            note = (
+                f"; delay is set on power device {plug}, it applies to every outlet of that device"
+            )
+            netbox_state["delay"] = settings.get("delay", "unset")
     if not ops:
         return None
     return Proposal(
         board,
         "fill-template-vars",
         f"Record values only the hand-written config of {board} has ({', '.join(sorted(found))}) "
-        "so that managing the board does not remove them",
+        f"so that managing the board does not remove them{note}",
         found=found,
-        netbox={k: v for k, v in before.items()},
+        netbox=netbox_state,
         ops=ops,
         applicable=True,
     )
@@ -419,7 +437,7 @@ def proposals_for(
                 netbox={"jtag": None},
             )
         )
-    fill = _fill(board, spec, res, place, deployed, hardware, exporter_configs_dir)
+    fill = _fill(board, spec, res, place, hardware, exporter_configs_dir)
     if fill:
         out.append(fill)
     return out
