@@ -47,6 +47,8 @@ class FakeHost:
 
     def move(self, src, dst):
         self._call("move", src, dst)
+        if src not in self.files:
+            raise FileNotFoundError(src)  # as os.rename does
         self.files[dst] = self.files.pop(src)
 
     def systemctl(self, action, unit):

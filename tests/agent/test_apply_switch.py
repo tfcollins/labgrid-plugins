@@ -535,3 +535,26 @@ def test_revert_failure_after_setting_saved_groups_aside_puts_them_back(spec, st
     assert host.files[HANDMADE] == saved and HANDMADE_REVERTED not in host.files
     assert coord.places[BOARD]["matches"] == [DUT_MATCH]
     assert state.switched(BOARD) is True
+
+
+def test_fake_move_of_missing_file_raises():
+    with pytest.raises(FileNotFoundError):
+        FakeHost().move("/nope", "/x")
+
+
+def test_revert_when_saved_groups_vanish_midway(spec, state):
+    """The saved file is gone by the time revert sets it aside: Stop managing still succeeds."""
+    host, coord, places = switched(spec, state)
+    real = coord.resources_ready
+
+    def resources_ready(exporter, group, timeout):
+        host.files.pop(HANDMADE, None)  # removed by someone while the exporter came back
+        return real(exporter, group, timeout)
+
+    coord.resources_ready = resources_ready
+    result = revert(state, host, coord, places=places)
+    assert result.status == "not_managed", result.message
+    assert ("move", HANDMADE, HANDMADE_REVERTED) not in host.calls
+    assert HANDMADE_REVERTED not in host.files
+    assert STOPPED in host.files
+    assert coord.places[BOARD]["matches"] == ["lablp/tlab/*"]

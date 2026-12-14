@@ -860,7 +860,8 @@ def _revert_held(
         done.add("match")
         coord.set_matches(board, patterns)
         done.add("saved")
-        host.move(handmade_path(board), handmade_reverted_path(board))
+        if host.read(handmade_path(board)) is not None:
+            host.move(handmade_path(board), handmade_reverted_path(board))
         if host.read(path) is not None:
             host.move(path, stopped_path(board))
     except Exception as e:  # noqa: BLE001 - every failure is undone; type name only
