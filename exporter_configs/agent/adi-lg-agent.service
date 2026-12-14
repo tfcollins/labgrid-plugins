@@ -1,15 +1,16 @@
 [Unit]
-Description=adi-lg agent: report this exporter host's state to NetBox (read-only)
+Description=adi-lg agent: report this exporter host's state to NetBox and apply managed boards
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-TimeoutStartSec=300
-NoNewPrivileges=yes
-# The agent only reads: the whole file system is read-only to it.
-ProtectSystem=strict
-ProtectHome=read-only
+# A run may apply several boards one after the other, each with up to two 60 s resource waits
+# and systemctl calls; a SIGTERM at the timeout would cut a switch short without its undo.
+TimeoutStartSec=900
+# No NoNewPrivileges= or ProtectSystem=/ProtectHome=: Apply runs `sudo -n systemctl ...
+# labgrid-exporter...` and the hand-file helper, and writes /var/lib/labgrid (and, through the
+# helper, the hand-written exporter file). Its sudo rule limits it to exactly those.
 EnvironmentFile=/etc/labgrid/agent.env
 # Edit before installing: User= is the account that owns the exporter configs and runs
 # any user-level labgrid-exporter unit (the agent asks that user's systemd whether it is

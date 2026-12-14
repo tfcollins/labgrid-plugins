@@ -2,7 +2,8 @@
 ## boot-strategy: BootFPGASoC
 ## For Zynq / ZynqMP carriers (ZCU102, ZC706, ...). Boot files are written to the
 ## SD card through the mux, then the board boots from it. Also serves
-## BootFPGASoCSSH (tag the place boot-strategy=BootFPGASoCSSH).
+## BootFPGASoCSSH (tag the place boot-strategy=BootFPGASoCSSH). A board that
+## also has a JTAG cable (`jtag` true) exports XilinxDeviceJTAG and XilinxVivadoTool.
 ## Group naming convention: <CARRIER>_<CHIP>, from the carrier and chip fields.
 ## Comments use "##": labgrid renders this file as Jinja2, where a line starting
 ## with a single "#" is a template statement.
@@ -35,7 +36,22 @@
   MassStorageDevice:
     cls: MassStorageDevice
     path: "{{ boot_partition | default('/dev/disk/by-label/BOOT') }}"
-    use_with_sdmux: true
+    use_with_sdmux: {{ ((use_with_sdmux | default(true) | string | lower) in ['true', '1', 'yes']) | lower }}
+{%- if (jtag | default(false) | string | lower) in ['true', '1', 'yes'] %}
+  XilinxDeviceJTAG:
+    cls: XilinxDeviceJTAG
+    root_target: {{ root_target | default(1) }}
+{%- if jtag_serial | default(none) %}
+    serial: {{ jtag_serial | default(none) | string | tojson }}
+{%- endif %}
+  XilinxVivadoTool:
+    cls: XilinxVivadoTool
+    vivado_path: "{{ vivado_path | default('/tools/Xilinx/2025.1/Vivado') }}"
+    xsdb_path: {{ xsdb_path | default(none) | tojson }}
+{%- if vivado_version | default(none) %}
+    version: {{ vivado_version | default(none) | string | tojson }}
+{%- endif %}
+{%- endif %}
   KuiperRelease:
     cls: KuiperRelease
     release_version: "{{ kuiper_release | default('2023_R2_P1') }}"

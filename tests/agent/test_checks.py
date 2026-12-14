@@ -25,7 +25,11 @@ def rendered(spec):
 
 @pytest.fixture
 def place(spec):
-    return {"name": "mini2", "tags": expected_tags(spec), "matches": [{"exporter": "mini2"}]}
+    return {
+        "name": "mini2",
+        "tags": expected_tags(spec),
+        "matches": [{"exporter": "mini2", "group": "tlab", "cls": "*"}],
+    }
 
 
 CATALOG = {"boards": {"AD9081": {"carriers": {"zcu102": {}}, "aliases": ["ad9082"]}}}
@@ -237,3 +241,80 @@ def test_outcome_payload(spec):
         "status": "pass",
         "items": [{"kind": "netbox", "item": "missing", "status": "pass", "message": "ok"}],
     }
+
+
+# --- Task 8: resource names and place matches -------------------------------------------
+
+
+def _deployed(rendered, group="tlab", exporter="mini2"):
+    return DeployedConfig(
+        "/etc/labgrid/mini2.yaml", exporter, {group: copy.deepcopy(rendered["ZCU102_AD9081"])}
+    )
+
+
+def _items(out, kind, item=None):
+    return [i for i in out.items if i.kind == kind and item in (None, i.item)]
+
+
+def test_resource_name_difference_is_drift(spec, rendered, place):
+    deployed = _deployed(rendered)
+    cls_name = next(iter(deployed.groups["tlab"]))
+    deployed.groups["tlab"]["Renamed" + cls_name] = {
+        "cls": cls_name,
+        **dict(deployed.groups["tlab"].pop(cls_name) or {}),
+    }
+    out = checks.check_records(spec, rendered, deployed, ["tlab"], place, CATALOG, exporter="mini2")
+    (names,) = _items(out, "config", "names")
+    assert names.status == "drift"
+    assert names.message.startswith("resource names differ: rendered ")
+    assert "deployed " in names.message
+
+
+def test_group_name_difference_with_matching_place_is_not_drift(spec, rendered, place):
+    deployed = _deployed(rendered, group="othergroup")
+    place["matches"][0]["group"] = "othergroup"
+    out = checks.check_records(
+        spec, rendered, deployed, ["othergroup"], place, CATALOG, exporter="mini2"
+    )
+    assert out.status == "pass", [i for i in out.items if i.status != "pass"]
+
+
+def test_place_with_two_matches_is_drift(spec, rendered, place):
+    place["matches"].append({"exporter": "mini2", "group": "tlab", "cls": "Other"})
+    out = checks.check_records(
+        spec, rendered, _deployed(rendered), ["tlab"], place, CATALOG, exporter="mini2"
+    )
+    assert _status(out, "place") == ["drift"]
+
+
+def test_place_match_with_rename_is_drift(spec, rendered, place):
+    place["matches"][0]["rename"] = "x"
+    out = checks.check_records(
+        spec, rendered, _deployed(rendered), ["tlab"], place, CATALOG, exporter="mini2"
+    )
+    assert _status(out, "place") == ["drift"]
+
+
+def test_place_match_other_exporter_is_drift(spec, rendered, place):
+    out = checks.check_records(
+        spec, rendered, _deployed(rendered), ["tlab"], place, CATALOG, exporter="dut-mini2"
+    )
+    (item,) = _items(out, "place")
+    assert item.status == "drift" and "dut-mini2" in item.message
+
+
+def test_place_match_group_not_deployed_is_drift(spec, rendered, place):
+    place["matches"][0]["group"] = "nope"
+    out = checks.check_records(
+        spec, rendered, _deployed(rendered), ["tlab"], place, CATALOG, exporter="mini2"
+    )
+    assert _status(out, "place") == ["drift"]
+
+
+def test_place_without_expected_exporter_skips_only_exporter_equality(spec, rendered, place):
+    place["matches"][0]["exporter"] = "whatever"
+    out = checks.check_records(spec, rendered, _deployed(rendered), ["tlab"], place, CATALOG)
+    assert _status(out, "place") == ["pass"]
+    place["matches"][0]["rename"] = "x"
+    out = checks.check_records(spec, rendered, _deployed(rendered), ["tlab"], place, CATALOG)
+    assert _status(out, "place") == ["drift"]

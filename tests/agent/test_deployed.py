@@ -457,3 +457,85 @@ def test_named_resources_keep_both_in_comparison(tmp_path):
     by_class = _by_class(cfg.groups["vpk180"])
     assert sorted(p["address"] for p in by_class["NetworkService"]) == ["10.0.0.6", "10.0.0.7"]
     assert set(_resources(cfg, ["vpk180"])) == {"HomeAssistantOutlet", "NetworkService"}
+
+
+# --- R11: the unit that runs a config ----------------------------------------------------------
+
+
+def test_unit_names_the_unit_that_runs_the_config():
+    got = find_deployed(MINI2, hostname="mini2", is_active=lambda unit, home: home is not None)
+    assert by_path(got, "/etc/labgrid/exporter.yaml").unit == "labgrid-exporter.service"
+    assert by_path(got, "/home/u/.config/labgrid/exporter.yaml").unit == (
+        "labgrid-exporter-mini2.service"
+    )
+
+
+def test_unit_is_none_without_a_unit():
+    assert DeployedConfig("/p", None, {}).unit is None
+    unnamed = [d for d in find_deployed(ROOT) if d.exporter is None]
+    assert unnamed and all(d.unit is None for d in unnamed)
+
+
+# --- R16: per-board generated configs and the template unit -----------------------------------
+
+TEMPLATE_UNIT = """\
+[Service]
+User=u
+EnvironmentFile=/etc/default/labgrid-exporter
+ExecStart=/opt/venv/bin/labgrid-exporter -c ${LG_COORDINATOR} -n dut-%i /var/lib/labgrid/%i.yaml
+"""
+
+
+def _managed_tree(tmp_path):
+    root = _tree(
+        tmp_path, "[Service]\nExecStart=/bin/labgrid-exporter -n host /etc/labgrid/e.yaml\n"
+    )
+    (tmp_path / "etc/default").mkdir(parents=True)
+    (tmp_path / "etc/default/labgrid-exporter").write_text("LG_COORDINATOR=c:1\n")
+    (tmp_path / "etc/systemd/system/labgrid-exporter@.service").write_text(TEMPLATE_UNIT)
+    gen = tmp_path / "var/lib/labgrid"
+    gen.mkdir(parents=True)
+    (gen / "b1.yaml").write_text("## Generated\nZCU102_AD9081:\n  R:\n    password: hunter2\n")
+    (gen / "b1.yaml.prev").write_text("OLD:\n  R: {}\n")
+    (gen / "b1.handmade.yaml").write_text("# match: host/tlab/*\ntlab:\n  R: {}\n")
+    (gen / "agent-state.json").write_text("{}")
+    return root
+
+
+def test_generated_configs_are_found_with_their_unit(tmp_path):
+    root = _managed_tree(tmp_path)
+    seen = []
+    problems = []
+    got = find_deployed(
+        root,
+        hostname="h",
+        is_active=lambda unit, home: seen.append((unit, home)) or True,
+        problems=problems,
+    )
+    assert problems == []  # the template unit is not an unknown exporter
+    paths = sorted(d.path for d in got)
+    assert paths == ["/etc/labgrid/e.yaml", "/var/lib/labgrid/b1.yaml"]
+    gen = by_path(got, "/var/lib/labgrid/b1.yaml")
+    assert (gen.exporter, gen.unit, gen.active, gen.user_unit) == (
+        "dut-b1",
+        "labgrid-exporter@b1.service",
+        True,
+        False,
+    )
+    assert list(gen.groups) == ["ZCU102_AD9081"]
+    assert "hunter2" not in repr(gen)
+    assert ("labgrid-exporter@b1.service", None) in seen
+    assert not any("@." in unit for unit, _ in seen)
+
+
+def test_generated_config_places_resolve(tmp_path):
+    got = find_deployed(_managed_tree(tmp_path), hostname="h")
+    place = {"name": "b1", "matches": [{"exporter": "dut-b1", "group": "ZCU102_AD9081"}]}
+    cfg, groups = config_for_place(place, got)
+    assert cfg.path == "/var/lib/labgrid/b1.yaml" and groups == ["ZCU102_AD9081"]
+
+
+def test_user_unit_is_marked():
+    got = find_deployed(MINI2, hostname="mini2", is_active=lambda unit, home: home is not None)
+    assert by_path(got, "/home/u/.config/labgrid/exporter.yaml").user_unit is True
+    assert by_path(got, "/etc/labgrid/exporter.yaml").user_unit is False

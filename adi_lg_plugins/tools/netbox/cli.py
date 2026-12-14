@@ -1584,8 +1584,13 @@ def _onboard(
         choices=runnable,
     )
 
+    # A template that exports JTAG only for a board with a cable (soc-sdmux) gets that
+    # from the hardware answer above; without one, the JTAG-only fields aren't asked.
+    has_jtag = "jtag" in hardware
     try:
-        template_vars = provision.discover_template_vars(template_path)
+        template_vars = provision.discover_template_vars(
+            template_path, off=() if has_jtag else ("jtag",)
+        )
         defaults = provision.template_field_defaults(template_path)
     except RuntimeError as e:
         raise click.ClickException(str(e)) from e
@@ -1601,6 +1606,10 @@ def _onboard(
         **({"serial_port": serial_link.path} if serial_link else {}),
         **(sdmux_link.settings if sdmux_link else {}),
     }
+    if "jtag" in template_vars:
+        context["jtag"] = "true" if has_jtag else "false"
+    if "use_with_sdmux" in template_vars and "sdmux" in hardware:
+        context["use_with_sdmux"] = "true"  # its boot partition is reached through the mux
     try:
         var_names = sorted(
             template_vars

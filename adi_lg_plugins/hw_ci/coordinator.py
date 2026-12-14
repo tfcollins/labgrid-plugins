@@ -20,6 +20,7 @@ import os
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterable
 
@@ -249,6 +250,11 @@ def login(api: str, username: str, password: str, *, timeout: float = 15.0) -> s
     return cookie.split(";", 1)[0]
 
 
+def _q(name: str) -> str:
+    """A place name as one URL path segment (``/`` and every other special character quoted)."""
+    return urllib.parse.quote(name, safe="")
+
+
 def _write_json(
     api: str, path: str, method: str, cookie: str, body: dict, *, timeout: float = 15.0
 ) -> dict:
@@ -272,7 +278,7 @@ def _write_json(
 
 def get_place(api: str, name: str, *, timeout: float = 15.0) -> dict | None:
     """GET /api/places/{name}; None if the coordinator has no such place."""
-    url = f"{_api_url(api)}/api/places/{name}"
+    url = f"{_api_url(api)}/api/places/{_q(name)}"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:  # noqa: S310
             return json.load(r)
@@ -313,7 +319,7 @@ def add_match(
     """POST /api/places/{name}/matches."""
     _write_json(
         api,
-        f"/places/{name}/matches",
+        f"/places/{_q(name)}/matches",
         "POST",
         cookie,
         {"pattern": pattern, "rename": rename},
@@ -321,11 +327,59 @@ def add_match(
     )
 
 
+def delete_match(
+    api: str,
+    cookie: str,
+    name: str,
+    pattern: str,
+    rename: str | None = None,
+    *,
+    timeout: float = 15.0,
+) -> None:
+    """DELETE /api/places/{name}/matches: remove one match (pattern and rename as added)."""
+    _write_json(
+        api,
+        f"/places/{_q(name)}/matches",
+        "DELETE",
+        cookie,
+        {"pattern": pattern, "rename": rename},
+        timeout=timeout,
+    )
+
+
+def acquire_place(api: str, cookie: str, name: str, *, timeout: float = 15.0) -> bool:
+    """POST /api/places/{name}/acquire as the logged-in user.
+
+    False when someone else holds the place (the API answers 409); other failures raise.
+    The API records the logged-in user as the holder (``acquired_username`` on the place).
+    """
+    url = f"{_api_url(api)}/api/places/{_q(name)}/acquire"
+    req = urllib.request.Request(
+        url,
+        data=b"{}",
+        method="POST",
+        headers={"Content-Type": "application/json", "Cookie": cookie},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+            r.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 409:
+            return False
+        raise RuntimeError(f"POST {url} failed: {e.code}") from e
+    return True
+
+
+def release_place(api: str, cookie: str, name: str, *, timeout: float = 15.0) -> None:
+    """POST /api/places/{name}/release (never forced: only the holder can release)."""
+    _write_json(api, f"/places/{_q(name)}/release", "POST", cookie, {}, timeout=timeout)
+
+
 def set_place_tags(
     api: str, cookie: str, name: str, tags: dict[str, str], *, timeout: float = 15.0
 ) -> None:
     """PUT /api/places/{name}/tags."""
-    _write_json(api, f"/places/{name}/tags", "PUT", cookie, {"tags": tags}, timeout=timeout)
+    _write_json(api, f"/places/{_q(name)}/tags", "PUT", cookie, {"tags": tags}, timeout=timeout)
 
 
 def _get_json(api: str, path: str, timeout: float):

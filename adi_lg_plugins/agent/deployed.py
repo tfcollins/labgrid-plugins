@@ -9,7 +9,10 @@ lookups stay as placeholder text. Environment file values are used only to expan
 Configs: ``/etc/labgrid/**/*.yaml`` plus the ``.yaml`` paths that ``labgrid-exporter`` units
 in ``/etc/systemd/system`` and ``/home/*/.config/systemd/user`` name, after expanding
 ``%h``, ``%H``, ``%l`` and the unit's environment (``adi_lg_plugins.tools.netbox.discover.PROBE``
-uses the same globs on the raw unit text, without that expansion).
+uses the same globs on the raw unit text, without that expansion). Plus the agent's generated
+per-board configs ``/var/lib/labgrid/<board>.yaml``, run by instances of the template unit
+``labgrid-exporter@.service`` as exporter ``dut-<board>`` (the template itself is skipped: its
+``-n dut-%i`` names no single exporter).
 """
 
 from __future__ import annotations
@@ -45,6 +48,11 @@ class DeployedConfig:
     # Whether the unit that names this config is running: None when unknown or no unit.
     # Internal only (the report's ``configs`` entries stay path/exporter/groups).
     active: bool | None = None
+    # The systemd unit file name that runs this config (``labgrid-exporter.service``); None when
+    # no unit names it. A unit under ``/home/*/.config/systemd/user`` is a user unit.
+    unit: str | None = None
+    # Whether ``unit`` is a systemd user unit (the agent never switches one: R13).
+    user_unit: bool = False
 
 
 def _read(path: str) -> str:
@@ -220,19 +228,24 @@ def _unknown_activity(unit: str, user_home: str | None) -> bool | None:
     return None
 
 
+GENERATED_DIR = "/var/lib/labgrid"  # the agent's generated configs (``apply.LABGRID_DIR``)
+
+
 def _unit_configs(
     root: str, hostname: str, is_active: IsActive, problems: list[str]
-) -> dict[str, tuple[str | None, bool | None]]:
-    """{config path: (exporter name, unit active)} for configs labgrid-exporter units run.
+) -> dict[str, tuple[str | None, bool | None, str, bool]]:
+    """{config path: (exporter name, unit active, unit file name, user unit)} for exporter units.
 
     Units whose exporter name can't be worked out are added to ``problems`` (unit and
     environment file paths only, never values).
     """
     units = sorted(glob.glob(root + "/etc/systemd/system/*.service"))
     units += sorted(glob.glob(root + "/home/*/.config/systemd/user/*.service"))
-    named: dict[str, tuple[str | None, bool | None]] = {}
+    named: dict[str, tuple[str | None, bool | None, str, bool]] = {}
     for unit in units:
         unit_path = unit[len(root) :]
+        if "@." in os.path.basename(unit_path):
+            continue  # a template: its instances are found from the generated configs
         text = _read(unit)
         if "labgrid-exporter" not in text:
             continue
@@ -251,12 +264,30 @@ def _unit_configs(
             why = "; ".join(env_problems) or "it uses a systemd specifier or an unset variable"
             problems.append(f"{unit_path}: exporter name or config not known: {why}")
             log.warning("%s", problems[-1])
-        active = is_active(os.path.basename(unit_path), user_home)
+        unit_file = os.path.basename(unit_path)
+        active = is_active(unit_file, user_home)
         for path in _YAML_PATH.findall(text):
             # an active unit's claim on a path wins over an inactive or unknown one
             if path not in named or (active and not named[path][1]):
-                named[path] = (name, active)
+                named[path] = (name, active, unit_file, user_home is not None)
     return named
+
+
+def _generated_configs(root: str, is_active: IsActive) -> dict[str, tuple]:
+    """``/var/lib/labgrid/<board>.yaml`` -> (``dut-<board>``, active, unit, False).
+
+    The names are fixed (the template unit runs ``-n dut-%i /var/lib/labgrid/%i.yaml``).
+    ``<board>.handmade.yaml`` is a saved hand group, not a config any exporter runs.
+    """
+    out: dict[str, tuple] = {}
+    for found in sorted(glob.glob(root + GENERATED_DIR + "/*.yaml")):
+        name = os.path.basename(found)
+        if name.startswith(".") or name.endswith(".handmade.yaml"):
+            continue
+        board = name[: -len(".yaml")]
+        unit = f"labgrid-exporter@{board}.service"
+        out[GENERATED_DIR + "/" + name] = (f"dut-{board}", is_active(unit, None), unit, False)
+    return out
 
 
 def _safe_error(e: Exception) -> str:
@@ -337,13 +368,14 @@ def find_deployed(
     if is_active is None:
         is_active = _unknown_activity if root else systemctl_is_active
     named = _unit_configs(root, hostname, is_active, problems if problems is not None else [])
+    named.update(_generated_configs(root, is_active))
     paths = {p[len(root) :] for p in glob.glob(root + "/etc/labgrid/**/*.yaml", recursive=True)}
     paths |= set(named)
     result = []
     for path in sorted(paths):
         groups, error = _load(root, path)
-        name, active = named.get(path, (None, None))
-        result.append(DeployedConfig(path, name, groups, error, active))
+        name, active, unit, user_unit = named.get(path, (None, None, None, False))
+        result.append(DeployedConfig(path, name, groups, error, active, unit, user_unit))
     return result
 
 

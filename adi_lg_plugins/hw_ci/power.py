@@ -39,10 +39,11 @@ CATEGORIES = (PDU, PLUG, USB, RELAY, SUPPLY, OTHER)
 class PowerField:
     """One resource parameter the operator supplies.
 
-    ``kind`` controls how the value is written: ``str``, ``int``, ``bool``,
+    ``kind`` controls how the value is written: ``str``, ``int``, ``float``, ``bool``,
     ``match`` (a udev ``ID_PATH`` match mapping) or ``pairs`` (comma-separated
     ``a:b`` items, written as a list of two-item lists).
-    ``default`` of ``None`` means required.
+    ``default`` of ``None`` means required; ``""`` means optional (an optional
+    ``float`` is written only when set, so the resource's own default applies).
     ``scope`` says what the value describes when NetBox records the board's
     power: ``device`` identifies the power device, ``outlet`` picks the outlet
     on it, ``board`` is a setting of this board's connection only.
@@ -231,6 +232,13 @@ POWER_TYPES: dict[str, PowerType] = {
             "HomeAssistantOutlet",
             fields=(
                 _f("outlet", "entity_id", "Home Assistant entity_id, e.g. switch.lab_outlet_1"),
+                _f(
+                    "delay",
+                    "delay",
+                    "Seconds between off and on in a power cycle (blank: 5)",
+                    "float",
+                    "",
+                ),
             ),
             credentials=(
                 PowerCredential("url", "HOMEASSISTANT_URL"),
@@ -500,6 +508,12 @@ def _value(f: PowerField) -> str:
     var = f.var
     if f.kind == "int":
         return f"{{{{ {var} | default({f.default}) }}}}" if f.default else f"{{{{ {var} }}}}"
+    if f.kind == "float":
+        return (
+            f"{{{{ {var} | default({f.default}) | float }}}}"
+            if f.default
+            else f"{{{{ {var} | float }}}}"
+        )
     if f.kind == "bool":
         return f"{{{{ ({var} | default('{f.default}')) | lower }}}}"
     if f.kind == "pairs":
@@ -528,6 +542,13 @@ def fragment(power: PowerType) -> str:
     for f in power.fields:
         if f.kind == "match":
             lines += [f"    {f.param}:", f'      ID_PATH: "{{{{ {f.var} }}}}"']
+        elif f.kind == "float" and f.default == "":
+            # null isn't a float: leave the key out unless it is set
+            lines += [
+                f"{{%- if ({f.var} | default('')) != '' %}}",
+                f"    {f.param}: {_value(f)}",
+                "{%- endif %}",
+            ]
         else:
             lines.append(f"    {f.param}: {_value(f)}")
     for c in power.credentials:

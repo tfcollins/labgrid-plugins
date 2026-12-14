@@ -165,6 +165,14 @@
           "default": null,
           "choices": null,
           "scope": "device"
+        },
+        {
+          "param": "delay",
+          "prompt": "Seconds between off and on in a power cycle (blank: 5)",
+          "kind": "float",
+          "default": "",
+          "choices": null,
+          "scope": "device"
         }
       ],
       "env": [

@@ -1,4 +1,4 @@
-"""``adi-lg agent once``: one report-only agent cycle."""
+"""``adi-lg agent once``: one agent cycle (report, and apply managed boards)."""
 
 from __future__ import annotations
 
@@ -32,6 +32,9 @@ def _summary(result) -> str:
         f"{len(report['proposals'])} proposals, "
         + ", ".join(f"{s} {statuses.count(s)}" for s in sorted(set(statuses)))
     )
+    applies = [a["status"] for a in report.get("applies") or []]
+    if applies:
+        line += "; applies: " + ", ".join(f"{s} {applies.count(s)}" for s in sorted(set(applies)))
     if "checks" in response or "errors" in response:
         props = response.get("proposals") if isinstance(response.get("proposals"), dict) else {}
         line += (
@@ -46,12 +49,19 @@ def _summary(result) -> str:
 
 
 @agent_group.command("once")
-@click.option("--dry-run", is_flag=True, help="Print the report as JSON instead of posting it.")
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Print the report as JSON instead of posting it; change nothing on the host or "
+    "the coordinator (applies say what would be done).",
+)
 def once(dry_run: bool):
     """Run one cycle and post the report to NetBox.
 
-    Exits 1 (nothing posted) when NetBox is down or refuses, and 2 (report posted) when
-    the coordinator is unreachable or no coordinator place matches this host's exporters.
+    Then applies the boards NetBox marks managed on this host (see ``cycle``). Exits 1
+    (nothing posted) when NetBox is down or refuses, and 2 (report posted) when the
+    coordinator is unreachable, the coordinator login fails while boards need applying, or no
+    coordinator place matches this host's exporters.
     """
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     try:
