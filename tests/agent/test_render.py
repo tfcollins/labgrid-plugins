@@ -242,6 +242,14 @@ def test_jtag_connection_without_serial_renders_no_serial(spec):
     assert "serial" not in _group(spec)["XilinxDeviceJTAG"]
 
 
+@pytest.mark.parametrize("value", ["/dev/ttyUSB3", "cable 1", None, 12])
+def test_jtag_serial_the_resource_would_refuse_is_left_out(spec, value):
+    _spec_for(spec, "zynqmp-jtag")
+    spec["connections"]["jtag"] = {**JTAG_CONN, "serial_path": value}
+    assert "jtag_serial" not in render.template_context(spec, None)
+    assert "serial" not in _group(spec)["XilinxDeviceJTAG"]
+
+
 def test_soc_sdmux_exports_jtag_and_vivado_with_a_jtag_connection(spec):
     _spec_for(spec, "soc-sdmux")
     assert not {"XilinxDeviceJTAG", "XilinxVivadoTool"} & set(_group(spec))

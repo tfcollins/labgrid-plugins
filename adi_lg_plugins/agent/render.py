@@ -25,6 +25,9 @@ def _power_settings(spec: dict) -> dict:
     return settings if isinstance(settings, dict) else {}
 
 
+_JTAG_SERIAL = re.compile(r"[A-Za-z0-9_-]+")  # as XilinxDeviceJTAG.serial validates
+
+
 def _vivado_facts(path: str, hardware: HostHardware | None) -> dict:
     """``vivado_version`` and ``xsdb_path`` of the scanned install at ``path``, or {}.
 
@@ -63,7 +66,12 @@ def template_context(spec: dict, hardware: HostHardware | None) -> dict:
     jtag = conns.get("jtag")
     if isinstance(jtag, dict):
         derived["jtag"] = True  # soc-sdmux exports JTAG and Vivado only for such a board
-        derived["jtag_serial"] = jtag.get("serial_path")
+        serial = jtag.get("serial_path")
+        # Only a cable serial XilinxDeviceJTAG accepts: a device path or a label with
+        # spaces would make the client refuse the resource, so it is left out (check 1
+        # still shows the difference from a hand config).
+        if isinstance(serial, str) and _JTAG_SERIAL.fullmatch(serial):
+            derived["jtag_serial"] = serial
     sd = (conns.get("sd") or {}).get("settings") or {}
     derived["sdmux_path"] = sd.get("sdmux_path")
     derived["boot_partition"] = sd.get("boot_partition")
