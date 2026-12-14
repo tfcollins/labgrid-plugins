@@ -16,6 +16,8 @@ BOARD = "b"
 GEN = "/var/lib/labgrid/b.yaml"
 GEN_UNIT = "labgrid-exporter@b.service"
 HANDMADE = "/var/lib/labgrid/b.handmade.yaml"
+HANDMADE_FAILED = HANDMADE + ".failed"
+HANDMADE_REVERTED = HANDMADE + ".reverted"
 STOPPED = "/var/lib/labgrid/b.yaml.stopped"
 HAND = "/etc/labgrid/exporter.yaml"
 HAND_UNIT = "labgrid-exporter.service"
@@ -216,12 +218,14 @@ def test_switch_failure_restores_hand_file_and_match(spec, state):
         ("write_hand_file", HAND),
         ("restart_host_exporter", HAND_UNIT),
     ]
-    # the per-board unit is stopped and disabled before the hand exporter comes back
-    assert host.calls[-4:] == [
+    # the per-board unit is stopped and disabled before the hand exporter comes back, and the
+    # saved groups are set aside last
+    assert host.changes()[-5:] == [
         ("systemctl", "stop", GEN_UNIT),
         ("systemctl", "disable", GEN_UNIT),
         ("write_hand_file", HAND),
         ("restart_host_exporter", HAND_UNIT),
+        ("move", HANDMADE, HANDMADE_FAILED),
     ]
     assert host.active[GEN_UNIT] is False
     # the match is what it was, and every place is released
@@ -462,18 +466,72 @@ def test_revert_stopped_shared_hand_exporter_is_left_alone(spec, state):
     assert state.switched(BOARD) is True
 
 
-def test_revert_after_failed_switch_leaves_hand_file_alone(spec, state):
-    """The switch was rolled back, so the hand file still has the group: it is not rewritten."""
+def test_cleanly_undone_switch_sets_saved_groups_aside(spec, state):
+    """After a clean undo, a later Stop managing must not put stale saved groups back."""
     host, coord = shared_host()
     coord.not_ready.add(("dut-b", "ZCU102_AD9081"))
     places = (BOARD, "vpk180")
     assert switch(spec, make_body(spec), state, host, coord, places=places).status == "failed"
-    assert HANDMADE in host.files
+    assert HANDMADE not in host.files
+    assert yaml.safe_load(host.files[HANDMADE_FAILED]) == yaml.safe_load(B_GROUP)
+    # a person edits the board's group by hand, then presses Stop managing
+    edited = SHARED_HAND.replace("bench 2", "bench 3")
+    host.files[HAND] = edited
     host.calls.clear()
     coord.calls.clear()
     result = revert(state, host, coord, places=places)
     assert result.status == "not_managed", result.message
-    assert host.files[HAND] == SHARED_HAND  # byte for byte, comments included
-    assert "write_hand_file" not in [c[0] for c in host.calls]
-    assert "restart_host_exporter" not in [c[0] for c in host.calls]
+    assert host.files[HAND] == edited  # untouched: nothing stale is put back
+    assert host.changes() == [] and coord.calls == []
+
+
+def test_failed_undo_keeps_saved_groups_for_revert(spec, state):
+    """When the undo itself fails, the saved groups stay where revert_board looks for them."""
+    host, coord = shared_host()
+    host.host_exporter_ok = False  # neither the switch's nor the undo's restart works
+    places = (BOARD, "vpk180")
+    result = switch(spec, make_body(spec), state, host, coord, places=places)
+    assert result.status == "failed"
+    assert result.message.endswith("; host exporter did not restart")
+    assert HANDMADE in host.files and HANDMADE_FAILED not in host.files
+    host.host_exporter_ok = True
+    host.calls.clear()
+    result = revert(state, host, coord, places=places)
+    assert result.status == "not_managed", result.message
+    # the undo had put the hand file back, so revert only stops the board's unit
+    assert host.files[HAND] == SHARED_HAND
+    assert ("systemctl", "stop", GEN_UNIT) in host.calls
     assert coord.places[BOARD]["matches"] == ["lablp/tlab/*"]
+    assert HANDMADE_REVERTED in host.files and HANDMADE not in host.files
+
+
+def test_revert_sets_saved_groups_aside(spec, state):
+    host, coord, places = switched(spec, state)
+    saved = host.files[HANDMADE]
+    assert revert(state, host, coord, places=places).status == "not_managed"
+    assert HANDMADE not in host.files
+    assert host.files[HANDMADE_REVERTED] == saved
+    # a second Stop managing finds no saved groups: nothing changes, no place is acquired
+    host.calls.clear()
+    coord.calls.clear()
+    assert revert(state, host, coord, places=places).status == "not_managed"
+    assert host.changes() == [] and coord.calls == []
+
+
+def test_revert_failure_after_setting_saved_groups_aside_puts_them_back(spec, state):
+    host, coord, places = switched(spec, state)
+    saved = host.files[HANDMADE]
+    real = host.move
+
+    def move(src, dst):
+        if src == GEN:
+            raise OSError("s3cret")
+        return real(src, dst)
+
+    host.move = move
+    result = revert(state, host, coord, places=places)
+    assert result.status == "failed"
+    assert result.message.startswith("stop managing raised OSError")
+    assert host.files[HANDMADE] == saved and HANDMADE_REVERTED not in host.files
+    assert coord.places[BOARD]["matches"] == [DUT_MATCH]
+    assert state.switched(BOARD) is True
