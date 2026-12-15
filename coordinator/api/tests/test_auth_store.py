@@ -133,3 +133,36 @@ async def test_purge_expired_sessions(store):
     assert n == 1
     assert await store.resolve_session(expired) is None
     assert await store.resolve_session(fresh) is not None
+
+
+@pytest.mark.asyncio
+async def test_ldap_enrollment_blocks_local_password(store):
+    user = await store.create_user(username="directory-user", password=None, role="user", ldap=True)
+    assert (await store.get_user_by_username(user.username)).ldap
+    with pytest.raises(ValueError, match="managed by the directory"):
+        await store.set_password(user.id, "local-password")
+
+
+@pytest.mark.asyncio
+async def test_existing_database_keeps_local_accounts_after_ldap_migration(tmp_path):
+    import sqlite3
+
+    from app.recorder import SCHEMA_SQL
+
+    db = str(tmp_path / "old.db")
+    with sqlite3.connect(db) as conn:
+        conn.executescript(SCHEMA_SQL.replace(",\n    ldap INTEGER NOT NULL DEFAULT 0", ""))
+        conn.execute(
+            "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
+            ("existing", "hash", "admin", 1),
+        )
+
+    recorder = Recorder(db)
+    await recorder.start()
+    try:
+        account = await AuthStore(db).get_user_by_username("existing")
+        assert account.password_hash == "hash"
+        assert account.role == "admin"
+        assert not account.ldap
+    finally:
+        await recorder.stop()

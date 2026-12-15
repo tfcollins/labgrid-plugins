@@ -16,6 +16,7 @@ dependencies = [
     "aiosqlite>=0.20",
     "passlib[bcrypt]>=1.7.4",
     "authlib>=1.3.0",
+    "ldap3>=2.9.1,<3",
     "httpx>=0.27",
     "itsdangerous>=2.2.0",
     "labgrid>=25.0",

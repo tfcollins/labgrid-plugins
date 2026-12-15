@@ -20,6 +20,7 @@ class User:
     oidc_subject: str | None
     created_at: float
     disabled_at: float | None
+    ldap: bool = False
 
 
 def _row_to_user(row) -> User:
@@ -31,10 +32,11 @@ def _row_to_user(row) -> User:
         oidc_subject=row[4],
         created_at=row[5],
         disabled_at=row[6],
+        ldap=bool(row[7]),
     )
 
 
-_USER_COLS = "id, username, password_hash, role, oidc_subject, created_at, disabled_at"
+_USER_COLS = "id, username, password_hash, role, oidc_subject, created_at, disabled_at, ldap"
 
 
 class AuthStore:
@@ -48,17 +50,20 @@ class AuthStore:
         password: str | None,
         role: str,
         oidc_subject: str | None = None,
+        ldap: bool = False,
     ) -> User:
         if role not in ("admin", "user"):
             raise ValueError(f"invalid role: {role}")
+        if ldap and (not username.strip() or password is not None or oidc_subject is not None):
+            raise ValueError("LDAP accounts require a username and use only the directory password")
         ph = hash_password(password) if password else None
         now = time.time()
         async with aiosqlite.connect(self.db_path) as conn:
             try:
                 cur = await conn.execute(
-                    "INSERT INTO users (username, password_hash, role, oidc_subject, created_at) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (username, ph, role, oidc_subject, now),
+                    "INSERT INTO users (username, password_hash, role, oidc_subject, created_at, ldap) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (username, ph, role, oidc_subject, now, ldap),
                 )
                 await conn.commit()
                 uid = cur.lastrowid
@@ -110,7 +115,14 @@ class AuthStore:
     async def set_password(self, user_id: int, password: str) -> None:
         ph = hash_password(password)
         async with aiosqlite.connect(self.db_path) as conn:
-            await conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (ph, user_id))
+            cursor = await conn.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ? AND ldap = 0", (ph, user_id)
+            )
+            if cursor.rowcount == 0:
+                async with conn.execute("SELECT ldap FROM users WHERE id = ?", (user_id,)) as found:
+                    row = await found.fetchone()
+                if row and row[0]:
+                    raise ValueError("LDAP account passwords are managed by the directory")
             await conn.commit()
 
     async def set_role(self, user_id: int, role: str) -> None:
