@@ -45,7 +45,10 @@ CREATE TABLE IF NOT EXISTS board_health_runs (
     trigger TEXT NOT NULL,         -- 'manual', 'scheduled'
     triggered_by TEXT,             -- username or schedule name
     schedule_id INTEGER REFERENCES board_health_schedules(id) ON DELETE SET NULL,
-    drivers TEXT
+    drivers TEXT,
+    boot_source TEXT,
+    boot_model TEXT,
+    uname TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_board_health_runs_place ON board_health_runs(place_name, started_at DESC);
@@ -87,6 +90,9 @@ class HealthCheckRun:
     triggered_by: str | None
     schedule_id: int | None
     drivers: list[str] | None = None
+    boot_source: str | None = None
+    boot_model: str | None = None
+    uname: str | None = None
 
 
 def _calc_next_run(cron_expr: str, base_time: float) -> float | None:
@@ -146,6 +152,9 @@ def _row_to_run(row: tuple) -> HealthCheckRun:
         triggered_by=row[13],
         schedule_id=row[14],
         drivers=drivers,
+        boot_source=row[16],
+        boot_model=row[17],
+        uname=row[18],
     )
 
 
@@ -157,10 +166,12 @@ class BoardHealthStore:
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute("PRAGMA foreign_keys = ON")
             await conn.executescript(SCHEMA_SQL)
-            try:
-                await conn.execute("ALTER TABLE board_health_runs ADD COLUMN drivers TEXT")
-            except Exception:
-                pass
+            await conn.execute("BEGIN IMMEDIATE")
+            async with conn.execute("PRAGMA table_info(board_health_runs)") as cur:
+                columns = {row[1] for row in await cur.fetchall()}
+            for column in ("drivers", "boot_source", "boot_model", "uname"):
+                if column not in columns:
+                    await conn.execute(f"ALTER TABLE board_health_runs ADD COLUMN {column} TEXT")
             await conn.commit()
 
     # --- Schedule operations ---
@@ -391,59 +402,45 @@ class BoardHealthStore:
         boot_strategy: str | None = None,
         image: str | None = None,
         drivers: list[str] | None = None,
+        boot_source: str | None = None,
+        boot_model: str | None = None,
+        uname: str | None = None,
     ) -> HealthCheckRun | None:
         now = time.time()
         drivers_json = json.dumps(drivers) if drivers is not None else None
         async with aiosqlite.connect(self.db_path) as conn:
-            if log_output is not None:
-                await conn.execute(
-                    """
-                    UPDATE board_health_runs
-                    SET status = ?, finished_at = ?, duration = ?, ip_address = ?,
-                        iiod_reachable = ?, error_message = ?, log_output = ?,
-                        boot_strategy = COALESCE(?, boot_strategy),
-                        image = COALESCE(?, image),
-                        drivers = COALESCE(?, drivers)
-                    WHERE id = ?
-                    """,
-                    (
-                        status,
-                        now,
-                        duration,
-                        ip_address,
-                        1 if iiod_reachable else 0,
-                        error_message,
-                        log_output,
-                        boot_strategy,
-                        image,
-                        drivers_json,
-                        run_id,
-                    ),
-                )
-            else:
-                await conn.execute(
-                    """
-                    UPDATE board_health_runs
-                    SET status = ?, finished_at = ?, duration = ?, ip_address = ?,
-                        iiod_reachable = ?, error_message = ?,
-                        boot_strategy = COALESCE(?, boot_strategy),
-                        image = COALESCE(?, image),
-                        drivers = COALESCE(?, drivers)
-                    WHERE id = ?
-                    """,
-                    (
-                        status,
-                        now,
-                        duration,
-                        ip_address,
-                        1 if iiod_reachable else 0,
-                        error_message,
-                        boot_strategy,
-                        image,
-                        drivers_json,
-                        run_id,
-                    ),
-                )
+            await conn.execute(
+                """
+                UPDATE board_health_runs
+                SET status = ?, finished_at = ?, duration = ?, ip_address = ?,
+                    iiod_reachable = ?, error_message = ?,
+                    log_output = COALESCE(?, log_output),
+                    boot_strategy = COALESCE(?, boot_strategy),
+                    image = CASE WHEN ? = 'preloaded-sd' THEN NULL ELSE COALESCE(?, image) END,
+                    drivers = COALESCE(?, drivers),
+                    boot_source = COALESCE(?, boot_source),
+                    boot_model = COALESCE(?, boot_model),
+                    uname = COALESCE(?, uname)
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    now,
+                    duration,
+                    ip_address,
+                    int(iiod_reachable),
+                    error_message,
+                    log_output,
+                    boot_strategy,
+                    boot_source,
+                    image,
+                    drivers_json,
+                    boot_source,
+                    boot_model,
+                    uname,
+                    run_id,
+                ),
+            )
             await conn.commit()
         return await self.get_run(run_id)
 
@@ -453,7 +450,7 @@ class BoardHealthStore:
                 """
                 SELECT id, place_name, status, started_at, finished_at, duration, boot_strategy,
                        image, ip_address, iiod_reachable, error_message, log_output, trigger,
-                       triggered_by, schedule_id, drivers
+                       triggered_by, schedule_id, drivers, boot_source, boot_model, uname
                 FROM board_health_runs
                 WHERE id = ?
                 """,
@@ -483,7 +480,7 @@ class BoardHealthStore:
         sql = f"""
             SELECT id, place_name, status, started_at, finished_at, duration, boot_strategy,
                    image, ip_address, iiod_reachable, error_message, log_output, trigger,
-                   triggered_by, schedule_id, drivers
+                   triggered_by, schedule_id, drivers, boot_source, boot_model, uname
             FROM board_health_runs
             {where}
             ORDER BY started_at DESC
@@ -503,7 +500,8 @@ class BoardHealthStore:
                 """
                 SELECT r.id, r.place_name, r.status, r.started_at, r.finished_at, r.duration,
                        r.boot_strategy, r.image, r.ip_address, r.iiod_reachable, r.error_message,
-                       r.log_output, r.trigger, r.triggered_by, r.schedule_id, r.drivers
+                       r.log_output, r.trigger, r.triggered_by, r.schedule_id, r.drivers,
+                       r.boot_source, r.boot_model, r.uname
                 FROM board_health_runs r
                 INNER JOIN (
                     SELECT place_name, MAX(started_at) as max_started

@@ -95,10 +95,16 @@ async def get_summary(request: Request, _user: User = Depends(current_user)):
         boot_strategy = p.tags.get("boot-strategy")
 
         default_image = None
+        boot_source = None
         if catalog and daughter_board:
             lookup = catalog.lookup(daughter_board)
             if lookup:
-                default_image = lookup[1].image
+                entry = lookup[1]
+                carrier_entry = entry.carriers.get(carrier or "")
+                if carrier_entry and carrier_entry.health_check:
+                    boot_source = carrier_entry.health_check.boot_source
+                if boot_source != "preloaded-sd":
+                    default_image = entry.image
 
         last_run = latest_runs.get(p.name)
         if last_run:
@@ -125,6 +131,9 @@ async def get_summary(request: Request, _user: User = Depends(current_user)):
                 "trigger": last_run.trigger,
                 "triggered_by": last_run.triggered_by,
                 "drivers": last_run.drivers,
+                "boot_source": last_run.boot_source,
+                "boot_model": last_run.boot_model,
+                "uname": last_run.uname,
             }
         else:
             untested_count += 1
@@ -138,6 +147,7 @@ async def get_summary(request: Request, _user: User = Depends(current_user)):
                 "boot_strategy": boot_strategy,
                 "acquired": p.acquired,
                 "default_image": default_image,
+                "boot_source": boot_source,
                 "last_run": last_run_dict,
             }
         )
@@ -181,6 +191,9 @@ async def list_runs(
             "triggered_by": r.triggered_by,
             "schedule_id": r.schedule_id,
             "drivers": r.drivers,
+            "boot_source": r.boot_source,
+            "boot_model": r.boot_model,
+            "uname": r.uname,
         }
         for r in runs
     ]
@@ -211,6 +224,9 @@ async def get_run(run_id: int, request: Request, _user: User = Depends(current_u
         "triggered_by": run.triggered_by,
         "schedule_id": run.schedule_id,
         "drivers": run.drivers,
+        "boot_source": run.boot_source,
+        "boot_model": run.boot_model,
+        "uname": run.uname,
     }
 
 

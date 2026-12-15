@@ -5,10 +5,11 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+import aiosqlite
 import pytest
 import pytest_asyncio
 
-from app.board_health.store import BoardHealthStore
+from app.board_health.store import SCHEMA_SQL, BoardHealthStore
 
 
 @pytest_asyncio.fixture
@@ -124,3 +125,42 @@ async def test_runs_lifecycle(store: BoardHealthStore):
     latest = await store.get_latest_run_per_place()
     assert "mini2" in latest
     assert latest["mini2"].id == run.id
+
+
+@pytest.mark.asyncio
+async def test_observed_boot_is_stored_without_discarding_existing_runs(tmp_path):
+    db_path = str(tmp_path / "board-health.db")
+    old_schema = SCHEMA_SQL.replace(
+        "drivers TEXT,\n    boot_source TEXT,\n    boot_model TEXT,\n    uname TEXT", "drivers TEXT"
+    )
+    async with aiosqlite.connect(db_path) as db:
+        await db.executescript(old_schema)
+        await db.execute(
+            "INSERT INTO board_health_runs (place_name, status, started_at, trigger) "
+            "VALUES ('vpk180', 'passed', 1, 'manual')"
+        )
+        await db.commit()
+
+    store = BoardHealthStore(db_path)
+    await store.initialize()
+    await store.initialize()
+    old = await store.get_run(1)
+    assert old.status == "passed"
+    assert old.boot_model is None
+
+    run = await store.create_run(place_name="vpk180", trigger="scheduled", image="2023_R2_P1")
+    await store.finish_run(
+        run.id,
+        status="failed",
+        duration=100,
+        boot_source="preloaded-sd",
+        boot_model="Analog Devices AD9081-FMC-EBZ-VPK180 Rev.A",
+        uname="Linux analog 6.12.77",
+    )
+    latest = (await store.get_latest_run_per_place())["vpk180"]
+    assert latest == await store.get_run(run.id)
+    assert latest in await store.list_runs(place_name="vpk180")
+    assert latest.image is None
+    assert latest.boot_source == "preloaded-sd"
+    assert latest.boot_model == "Analog Devices AD9081-FMC-EBZ-VPK180 Rev.A"
+    assert latest.uname == "Linux analog 6.12.77"
