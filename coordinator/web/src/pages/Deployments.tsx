@@ -237,8 +237,8 @@ function ExporterInstallation() {
   const { hasCopied, onCopy } = useClipboard(command);
 
   return (
-    <Box as="details" mb={4} borderWidth="1px" borderRadius="md" p={4}>
-      <Box as="summary" fontWeight="semibold" cursor="pointer">Install an exporter</Box>
+    <Box as="details" mb={8} borderWidth="1px" borderRadius="md" p={4}>
+      <Box as="summary" fontWeight="semibold" cursor="pointer">Install an exporter (DUT and connected node))</Box>
       <VStack align="stretch" spacing={3} mt={4}>
         <Text>
           Run this in a terminal on the Linux host connected to your DUT. You’ll need systemd,
