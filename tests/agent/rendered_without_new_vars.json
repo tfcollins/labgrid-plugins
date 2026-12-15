@@ -27,8 +27,7 @@
       },
       "XilinxVivadoTool": {
         "cls": "XilinxVivadoTool",
-        "vivado_path": "/tools/Xilinx/2025.1/Vivado",
-        "xsdb_path": null
+        "vivado_path": "/tools/Xilinx/2025.1/Vivado"
       }
     }
   },
@@ -241,8 +240,7 @@
       },
       "XilinxVivadoTool": {
         "cls": "XilinxVivadoTool",
-        "vivado_path": "/tools/Xilinx/2025.1/Vivado",
-        "xsdb_path": null
+        "vivado_path": "/tools/Xilinx/2025.1/Vivado"
       }
     }
   },
@@ -279,8 +277,7 @@
       },
       "XilinxVivadoTool": {
         "cls": "XilinxVivadoTool",
-        "vivado_path": "/tools/Xilinx/2025.1/Vivado",
-        "xsdb_path": null
+        "vivado_path": "/tools/Xilinx/2025.1/Vivado"
       }
     }
   },
@@ -309,8 +306,7 @@
       },
       "XilinxVivadoTool": {
         "cls": "XilinxVivadoTool",
-        "vivado_path": "/tools/Xilinx/2025.1/Vivado",
-        "xsdb_path": null
+        "vivado_path": "/tools/Xilinx/2025.1/Vivado"
       }
     }
   }

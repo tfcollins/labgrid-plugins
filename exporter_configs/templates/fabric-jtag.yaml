@@ -41,7 +41,9 @@
   XilinxVivadoTool:
     cls: XilinxVivadoTool
     vivado_path: "{{ vivado_path | default('/tools/Xilinx/2025.1/Vivado') }}"
-    xsdb_path: {{ xsdb_path | default(none) | tojson }}
+{%- if xsdb_path | default(none) %}
+    xsdb_path: {{ xsdb_path | default(none) | string | tojson }}
+{%- endif %}
 {%- if vivado_version | default(none) %}
     version: {{ vivado_version | default(none) | string | tojson }}
 {%- endif %}

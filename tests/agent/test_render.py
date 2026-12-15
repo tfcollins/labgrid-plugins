@@ -195,7 +195,8 @@ def test_existing_template_output_unchanged_without_new_vars(spec, case):
     """A spec that sets none of the new variables renders exactly what it did before them.
 
     ``rendered_without_new_vars.json`` was rendered from the templates as they were before
-    the JTAG serial, Vivado facts, HA delay, TFTP and Kuiper variables were added.
+    the JTAG serial, Vivado facts, HA delay, TFTP and Kuiper variables were added, except
+    that ``XilinxVivadoTool.xsdb_path`` is now left out instead of rendered as null.
     """
     template, variant = case.split("/")
     _spec_for(spec, template, kuiper=variant == "kuiper")
@@ -340,7 +341,9 @@ def test_scanned_vivado_renders_only_vivado_path(spec, template):
     _spec_for(spec, template)
     tool = _group(spec, VIVADO)["XilinxVivadoTool"]
     assert tool["vivado_path"] == "/tools/Xilinx/2025.1/Vivado"
-    assert "version" not in tool and tool.get("xsdb_path") is None
+    # Left out, not null: a published ``xsdb_path: null`` overwrites the path
+    # XilinxVivadoTool derives on the client (labgrid copies every parameter).
+    assert "version" not in tool and "xsdb_path" not in tool
 
 
 @pytest.mark.parametrize("template", JTAG_TEMPLATES)

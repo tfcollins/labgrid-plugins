@@ -7,6 +7,14 @@ from labgrid.factory import target_factory
 from labgrid.resource import Resource
 
 
+def default_xsdb_path(vivado_path: str) -> str:
+    """xsdb beside a Vivado install: Vivado and Vitis are installed side by side.
+
+    ``/tools/Xilinx/2025.1/Vivado`` -> ``/tools/Xilinx/2025.1/Vitis/bin/xsdb``
+    """
+    return os.path.join(os.path.dirname(vivado_path.rstrip("/")), "Vitis", "bin", "xsdb")
+
+
 @target_factory.reg_resource
 @attr.s(eq=False)
 class XilinxVivadoTool(Resource):
@@ -45,8 +53,4 @@ class XilinxVivadoTool(Resource):
     def __attrs_post_init__(self):
         super().__attrs_post_init__()
         if not self.xsdb_path:
-            ## Vivado + Vitis are installed side by side; xsdb ships with Vitis.
-            ##   /tools/Xilinx/2025.1/Vivado -> /tools/Xilinx/2025.1/Vitis/bin/xsdb
-            self.xsdb_path = os.path.join(
-                os.path.dirname(self.vivado_path.rstrip("/")), "Vitis", "bin", "xsdb"
-            )
+            self.xsdb_path = default_xsdb_path(self.vivado_path)
