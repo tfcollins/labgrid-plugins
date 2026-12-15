@@ -5,6 +5,7 @@ import os
 import time
 
 import attr
+import xmodem
 from labgrid.factory import target_factory
 from labgrid.step import step
 from labgrid.strategy import Strategy, StrategyError
@@ -159,6 +160,25 @@ class BootVPK180(Strategy):
             a newline. Default 15 (longer than the SC's ``bootdelay``).
         sc_uboot_boot_retries: How many times to answer the SC's U-Boot
             prompt with ``boot`` before giving up. Default 2.
+        devicetree: Path (on the labgrid client) of a DTB to boot instead of
+            the card's ``system.dtb``. The strategy stops the Versal's U-Boot
+            autoboot, loads the card's kernel (``uboot_kernel_load``), takes
+            the DTB over the console with XMODEM (``loadx``), and boots both
+            (``uboot_boot``). Nothing on the card is written, so a bad tree
+            is recovered by the next boot without it. Default ``None`` (the
+            card's own boot script).
+        uboot_prompt: The Versal U-Boot prompt. Default ``"Versal> "``.
+        uboot_autoboot_pattern: U-Boot's autoboot countdown line.
+        uboot_kernel_load: U-Boot command that loads the kernel. The default
+            matches the ADI 2026.1 ``boot.scr``.
+        devicetree_load_addr: Where ``loadx`` puts the DTB. Default
+            ``0x00001000``, as ``boot.scr``.
+        uboot_boot: U-Boot command that boots the loaded kernel and DTB.
+        bootargs: Kernel command line for a ``devicetree`` boot, set as
+            U-Boot's ``bootargs`` (which U-Boot writes into ``/chosen``).
+            The ADI card keeps its command line in its own ``system.dtb``,
+            so a tree without ``/chosen/bootargs`` needs this to find its
+            root filesystem. Default ``None`` (the tree's own).
     """
 
     bindings = {
@@ -231,6 +251,15 @@ class BootVPK180(Strategy):
 
     boot_log = attr.ib(default="", init=False)
     debug_write_boot_log = attr.ib(default=False)
+
+    devicetree = attr.ib(default=None)
+    uboot_prompt = attr.ib(default="Versal> ")
+    uboot_autoboot_pattern = attr.ib(default="Hit any key to stop autoboot")
+    uboot_kernel_load = attr.ib(default="fatload mmc 0 0x00200000 Image")
+    devicetree_load_addr = attr.ib(default="0x00001000")
+    uboot_boot = attr.ib(default="booti 0x00200000 - 0x00001000")
+    uboot_timeout = attr.ib(default=120)
+    bootargs = attr.ib(default=None)
 
     def __attrs_post_init__(self):
         super().__attrs_post_init__()
@@ -521,6 +550,53 @@ class BootVPK180(Strategy):
                 self._cold_cycle()
                 self._wait_for_sc_alive()
 
+    def _uboot_run(self, cmd, timeout=None):
+        """Run *cmd* at the Versal U-Boot prompt; return its output."""
+        out, _, _ = self.target_shell.run_uboot(cmd, timeout=timeout or self.uboot_timeout)
+        return "\n".join(out) if isinstance(out, list) else str(out)
+
+    def _boot_devicetree_from_uboot(self):
+        """Stop autoboot and boot the card's kernel with ``devicetree``.
+
+        The DTB goes over the console with XMODEM (``loadx``), so the boot
+        needs neither the network nor a write to the card.
+        """
+        path = os.fspath(self.devicetree)
+        size = os.path.getsize(path)
+        shell = self.target_shell
+        console = shell.console
+        console.expect(self.uboot_autoboot_pattern, timeout=self.wait_for_kernel_banner_timeout)
+        console.write(b" ")
+        linux_prompt = shell.prompt
+        shell.prompt = self.uboot_prompt
+        try:
+            console.expect(self.uboot_prompt, timeout=10)
+            self.logger.info("U-Boot: %s", self.uboot_kernel_load)
+            self.logger.info(self._uboot_run(self.uboot_kernel_load))
+
+            self.logger.info("U-Boot: loadx %s (%d bytes, XMODEM)", self.devicetree_load_addr, size)
+            console.sendline(f"loadx {self.devicetree_load_addr}")
+            console.expect(r"Ready for binary \(xmodem\) download[^\n]*\n", timeout=10)
+            modem = xmodem.XMODEM(shell._xmodem_getc, shell._xmodem_putc)
+            with open(path, "rb") as stream:
+                if not modem.send(stream):
+                    raise StrategyError(f"XMODEM transfer of {path} failed")
+            # XMODEM pads to 128-byte blocks; the FDT header carries the size
+            _, before, _, _ = console.expect(self.uboot_prompt, timeout=30)
+            self.logger.info(before.decode("utf-8", errors="replace").strip())
+            header = self._uboot_run(f"fdt addr {self.devicetree_load_addr} && fdt header")
+            if f"totalsize:\t\t{hex(size)}" not in header and f"({size})" not in header:
+                raise StrategyError(f"loaded DTB does not match {path}:\n{header}")
+
+            if self.bootargs:
+                if "'" in self.bootargs:
+                    raise StrategyError("bootargs must not contain a single quote")
+                self._uboot_run(f"setenv bootargs '{self.bootargs}'")
+            self.logger.info("U-Boot: %s", self.uboot_boot)
+            console.sendline(self.uboot_boot)
+        finally:
+            shell.prompt = linux_prompt
+
     def _wait_for_versal_kernel(self):
         """Watch the Versal UART for the kernel banner. Retry on zero-byte silence."""
         self.target_shell.bypass_login = True
@@ -531,6 +607,8 @@ class BootVPK180(Strategy):
         while True:
             attempt += 1
             try:
+                if self.devicetree:
+                    self._boot_devicetree_from_uboot()
                 _, before, _, _ = self.target_shell.console.expect(
                     self.kernel_banner_pattern,
                     timeout=self.wait_for_kernel_banner_timeout,
@@ -567,6 +645,24 @@ class BootVPK180(Strategy):
                 self._run_sc_commands()
                 self.target_shell.bypass_login = True
                 self.target.activate(self.target_shell)
+
+    def restart(self, devicetree=None, bootargs=None):
+        """Restart the Versal through the SC and boot to a shell.
+
+        Re-runs ``sc_commands`` (the Versal reset) without a power cycle,
+        booting ``devicetree`` (with ``bootargs``) when given, see the
+        attributes, or the card's own tree when ``None``.
+        """
+        self.devicetree = devicetree
+        self.bootargs = bootargs
+        for shell in (self.sc_shell, self.target_shell):
+            try:
+                self.target.deactivate(shell)
+            except Exception:
+                pass
+        # booting is reached (board powered); booted re-runs the SC phase
+        self.status = Status.booting
+        self.transition(Status.shell)
 
     @never_retry
     @step()
