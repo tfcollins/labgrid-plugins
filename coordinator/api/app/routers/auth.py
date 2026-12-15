@@ -59,7 +59,9 @@ async def login(body: LoginRequest, request: Request, response: Response):
         except LDAPUnavailable:
             raise HTTPException(status_code=503, detail="LDAP sign-in is unavailable") from None
     else:
-        valid = user.password_hash is not None and verify_password(body.password, user.password_hash)
+        valid = user.password_hash is not None and verify_password(
+            body.password, user.password_hash
+        )
     if not valid:
         raise HTTPException(status_code=401, detail="invalid credentials")
     sid = await store.create_session(user.id, ttl_seconds=settings.session_ttl_hours * 3600)
