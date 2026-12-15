@@ -85,7 +85,7 @@ describe("Deployments", () => {
 
   it("provides a collapsible install command for the current dashboard", async () => {
     renderPage();
-    const toggle = screen.getByText("Install an exporter");
+    const toggle = screen.getByText(/^Install an exporter\b/);
     expect(toggle.closest("details")).not.toHaveAttribute("open");
     fireEvent.click(toggle);
     expect(toggle.closest("details")).toHaveAttribute("open");
