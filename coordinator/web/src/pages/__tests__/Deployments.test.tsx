@@ -83,6 +83,17 @@ describe("Deployments", () => {
     expect(screen.getByText("discovery")).toBeInTheDocument();
   });
 
+  it("provides a collapsible install command for the current dashboard", async () => {
+    renderPage();
+    const toggle = screen.getByText("Install an exporter");
+    expect(toggle.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(toggle);
+    expect(toggle.closest("details")).toHaveAttribute("open");
+    expect(screen.getByText(new RegExp("/api/deployments/install-exporter.sh"))).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeVisible();
+    await screen.findByText("node-01");
+  });
+
   it("shows an empty state", async () => {
     vi.mocked(deploymentsApi.list).mockResolvedValue([]);
     renderPage();

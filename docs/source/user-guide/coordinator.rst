@@ -100,7 +100,7 @@ rather than a user session, so an unattended installer needs no account:
 
 - ``status`` is one of ``installer_started``, ``storage_configured``,
   ``packages_installed``, ``install_complete``, ``first_boot``,
-  ``setup_started``, ``runner_ready`` (succeeded), or ``failed``; put the
+  ``setup_started``, ``runner_ready`` or ``exporter_ready`` (succeeded), or ``failed``; put the
   failure reason in the optional ``message`` (max 1024 characters).
 - ``hostname`` is required and is normalized to lowercase. ``reported_at``
   defaults to the time the API receives the event; if given, it must carry a
@@ -218,7 +218,7 @@ The API server exposes the following endpoints:
   tier. Consumed by the ``hw-matrix-v2`` workflow's env-render step.
 
 BootSelMap places
-~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
 
 For ADSY1100 remote CI, tag each place with ``boot-strategy=BootSelMap`` and
 ``daughter-board=adsy1100-reva``, ``adsy1100-revb`` or ``adsy1100-revb1``.

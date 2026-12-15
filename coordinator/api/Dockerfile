@@ -42,6 +42,7 @@ RUN cp /tmp/sitecustomize.py "$(python -c 'import site; print(site.getsitepackag
 
 # 4. Copy the API application code
 COPY coordinator/api/app/ app/
+COPY scripts/install-exporter.sh scripts/install-ser2net.sh ./scripts/
 COPY coordinator/api/board_catalog.yaml ./board_catalog.yaml
 COPY coordinator/api/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh

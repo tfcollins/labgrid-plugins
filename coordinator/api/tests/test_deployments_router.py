@@ -218,3 +218,26 @@ async def test_initialize_migrates_existing_database_without_data_loss(tmp_path:
         }
         assert {"deployment_nodes", "deployment_events", "deployment_schema_migrations"} <= tables
         assert conn.execute("SELECT version FROM deployment_schema_migrations").fetchall() == [(1,)]
+
+
+def test_installer_scripts_are_downloadable_without_session(deployment_client):
+    deployment_client.cookies.clear()
+    for name in ("install-exporter.sh", "install-ser2net.sh"):
+        response = deployment_client.get(f"/api/deployments/{name}")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/plain")
+        assert response.text.startswith("#!/usr/bin/env bash")
+    assert deployment_client.get("/api/deployments").status_code == 401
+
+
+def test_exporter_ready_is_a_successful_terminal_stage(deployment_client):
+    response = deployment_client.post(
+        "/api/deployments/events",
+        json=event_payload(status="exporter_ready"),
+        headers=AUTH,
+    )
+    assert response.status_code == 201
+    [node] = deployment_client.get("/api/deployments").json()
+    assert node["stage"] == "exporter_ready"
+    assert node["status"] == "succeeded"
+    assert node["progress"] == 100
