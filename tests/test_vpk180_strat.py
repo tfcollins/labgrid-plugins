@@ -696,3 +696,99 @@ def test_cold_power_on_sc_boot_recovers_from_uboot():
     s.power.on.assert_called()
     s.power.off.assert_not_called()
     assert [c.args[0] for c in s.sc_shell.console.sendline.call_args_list] == ["", "boot"]
+
+
+# ---------- booting a given devicetree from U-Boot ------------------------
+
+
+def _uboot_strategy(tmp_path, header):
+    dtb = tmp_path / "tree.dtb"
+    dtb.write_bytes(b"\xd0\x0d\xfe\xed" + b"\0" * 196)
+    s = _make_strategy()
+    s.devicetree = dtb
+    shell = s.target_shell
+    shell.prompt = "root@.*# "
+    shell.console.expect.return_value = (0, b"## Total Size = 0xc8 = 200 Bytes", None, b"")
+    shell.run_uboot.side_effect = lambda cmd, timeout=None: (
+        [header] if cmd.startswith("fdt") else ["200 bytes read"],
+        [],
+        0,
+    )
+    return s, shell
+
+
+def test_devicetree_boot_loads_kernel_then_dtb_over_xmodem(tmp_path, monkeypatch):
+    s, shell = _uboot_strategy(tmp_path, "totalsize:\t\t0xc8 (200)")
+    sent = []
+
+    class Modem:
+        def __init__(self, getc, putc):
+            pass
+
+        def send(self, stream):
+            sent.append(stream.read())
+            return True
+
+    monkeypatch.setattr("adi_lg_plugins.strategies.bootvpk180.xmodem.XMODEM", Modem)
+    s._boot_devicetree_from_uboot()
+
+    assert sent == [(tmp_path / "tree.dtb").read_bytes()]
+    shell.console.write.assert_called_with(b" ")
+    lines = [c.args[0] for c in shell.console.sendline.call_args_list]
+    assert lines == ["loadx 0x00001000", "booti 0x00200000 - 0x00001000"]
+    assert shell.run_uboot.call_args_list[0].args[0] == "fatload mmc 0 0x00200000 Image"
+    assert shell.prompt == "root@.*# "
+
+
+def test_devicetree_boot_sets_bootargs_when_given(tmp_path, monkeypatch):
+    s, shell = _uboot_strategy(tmp_path, "totalsize:\t\t0xc8 (200)")
+    s.bootargs = "console=ttyAMA0 root=/dev/mmcblk0p2 rw rootwait"
+
+    class Modem:
+        def __init__(self, getc, putc):
+            pass
+
+        def send(self, stream):
+            return True
+
+    monkeypatch.setattr("adi_lg_plugins.strategies.bootvpk180.xmodem.XMODEM", Modem)
+    s._boot_devicetree_from_uboot()
+    cmds = [c.args[0] for c in shell.run_uboot.call_args_list]
+    assert cmds[-1] == "setenv bootargs 'console=ttyAMA0 root=/dev/mmcblk0p2 rw rootwait'"
+
+
+def test_devicetree_boot_refuses_a_short_transfer(tmp_path, monkeypatch):
+    s, shell = _uboot_strategy(tmp_path, "totalsize:\t\t0x80 (128)")
+
+    class Modem:
+        def __init__(self, getc, putc):
+            pass
+
+        def send(self, stream):
+            return True
+
+    monkeypatch.setattr("adi_lg_plugins.strategies.bootvpk180.xmodem.XMODEM", Modem)
+    with pytest.raises(StrategyError, match="does not match"):
+        s._boot_devicetree_from_uboot()
+    assert "booti 0x00200000 - 0x00001000" not in [
+        c.args[0] for c in shell.console.sendline.call_args_list
+    ]
+
+
+def test_restart_reruns_the_sc_phase_without_power(tmp_path):
+    s = _make_strategy()
+    s.status = Status.shell
+    calls = []
+    s._wait_for_sc_alive = lambda: calls.append("sc_alive")
+    s._run_sc_commands = lambda: calls.append("sc_commands")
+    s._wait_for_versal_kernel = lambda: calls.append("kernel")
+    s.target_shell.console.expect.return_value = (0, b"", None, b"")
+
+    s.restart(devicetree=tmp_path / "tree.dtb", bootargs="root=/dev/mmcblk0p2")
+
+    assert calls == ["sc_alive", "sc_commands", "kernel"]
+    assert s.devicetree == tmp_path / "tree.dtb"
+    assert s.bootargs == "root=/dev/mmcblk0p2"
+    assert s.status == Status.shell
+    s.power.off.assert_not_called()
+    s.power.on.assert_not_called()
