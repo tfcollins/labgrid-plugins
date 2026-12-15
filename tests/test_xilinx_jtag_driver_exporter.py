@@ -276,3 +276,27 @@ def test_dcc_output_path_is_exporter_side_and_safely_quoted(driver):
 
     assert driver.staged == []
     assert f"open {_tcl_quote_path(output)} w" in driver.scripts[-1]
+
+
+def test_xsdb_bin_derives_from_vivado_path_when_xsdb_path_is_null(driver):
+    # A coordinator-published ``xsdb_path: null`` overwrites the derived value.
+    driver.xilinxvivado = MagicMock(vivado_path="/tools/Xilinx/2025.1/Vivado", xsdb_path=None)
+    assert driver._xsdb_bin() == "/tools/Xilinx/2025.1/Vitis/bin/xsdb"
+
+
+def test_xsdb_bin_prefers_explicit_xsdb_path(driver):
+    driver.xilinxvivado = MagicMock(vivado_path="/tools/Xilinx/2025.1/Vivado", xsdb_path="/opt/xsdb")
+    assert driver._xsdb_bin() == "/opt/xsdb"
+
+
+def test_remote_poll_null_xsdb_path_still_resolves(driver):
+    """The nuc regression: the real resource, after labgrid's poll applies ``xsdb_path: None``."""
+    from labgrid import Target
+
+    from adi_lg_plugins.resources.xilinxtool import XilinxVivadoTool
+
+    tool = XilinxVivadoTool(Target("t"), "vivado", vivado_path="/tools/Xilinx/2025.1/Vivado")
+    assert tool.xsdb_path == "/tools/Xilinx/2025.1/Vitis/bin/xsdb"
+    tool.xsdb_path = None  # what RemotePlaceManager.poll does with a published null
+    driver.xilinxvivado = tool
+    assert driver._xsdb_bin() == "/tools/Xilinx/2025.1/Vitis/bin/xsdb"

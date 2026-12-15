@@ -29,6 +29,7 @@ from labgrid.factory import target_factory
 from labgrid.protocol import BootstrapProtocol
 from labgrid.step import step
 
+from ..resources.xilinxtool import default_xsdb_path
 from ._remote import RemoteExecMixin
 
 _EXPORTER_PATH_PREFIX = "exporter:"
@@ -200,8 +201,16 @@ class XilinxJTAGDriver(RemoteExecMixin, Driver, BootstrapProtocol):
 
     def _xsdb_bin(self) -> str:
         """xsdb executable: XilinxVivadoTool, else the env's ``xsdb`` tool, else PATH."""
-        if self.xilinxvivado is not None and getattr(self.xilinxvivado, "xsdb_path", None):
-            return self.xilinxvivado.xsdb_path
+        tool = self.xilinxvivado
+        if tool is not None:
+            if getattr(tool, "xsdb_path", None):
+                return tool.xsdb_path
+            # A remote XilinxVivadoTool can lose the xsdb_path it derived at
+            # construction: labgrid's RemotePlaceManager copies every published
+            # parameter onto the resource, so an exporter config with
+            # ``xsdb_path: null`` resets it to None. Derive it again here.
+            if getattr(tool, "vivado_path", None):
+                return default_xsdb_path(tool.vivado_path)
         env = getattr(self.target, "env", None)
         if env:
             return env.config.get_tool("xsdb")
