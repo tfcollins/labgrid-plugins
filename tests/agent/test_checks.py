@@ -108,6 +108,16 @@ def test_config_drift_names_class_and_keys_not_values(spec, rendered, place):
     assert "port" in msg and "ttyUSB9" not in msg
 
 
+def test_unset_rendered_key_matches_a_hand_config_without_it(spec, rendered, place):
+    # Templates render an unset optional as null; a hand config just omits the key.
+    rendered["ZCU102_AD9081"]["RawSerialPort"]["extra"] = None
+    dep = copy.deepcopy(rendered["ZCU102_AD9081"])
+    del dep["RawSerialPort"]["extra"]
+    deployed = DeployedConfig("p", "mini2", {"g": dep})
+    out = checks.check_records(spec, rendered, deployed, ["g"], place, CATALOG)
+    assert _status(out, "config") == ["pass"]
+
+
 def test_redacted_keys_are_ignored(spec, rendered, place):
     dep = copy.deepcopy(rendered["ZCU102_AD9081"])
     dep["NetworkService"]["password"] = "other"  # one side redacted: not comparable
@@ -193,6 +203,27 @@ def test_check_hardware_jtag_absent_is_unknown(spec):
     # On-board probes (ZC706, ZCU102, VCU118) only enumerate while the board is powered, and
     # labgrid leaves boards off between jobs: an absent cable is not evidence of a fault.
     spec["connections"]["jtag"] = {"dut_port": "JTAG", "device": "d"}
+    out = checks.check_hardware(spec, _hw(spec, jtag=False), RES, "mini2", ["g"])
+    assert _status(out, "jtag", "JTAG") == ["unknown"]
+    assert out.status != "drift"
+
+
+def test_check_hardware_jtag_cable_serial_on_host_passes(spec):
+    # JTAG serial_path is a bare cable serial (as render requires), never a /dev link.
+    spec["connections"]["jtag"] = {"dut_port": "JTAG", "device": "d", "serial_path": "2"}
+    out = checks.check_hardware(spec, _hw(spec), RES, "mini2", ["g"])
+    assert _status(out, "jtag", "JTAG") == ["pass"]
+    assert "JTAG cable 2 is on the host" in str(out)
+
+
+def test_check_hardware_jtag_cable_serial_absent_is_unknown(spec):
+    spec["connections"]["jtag"] = {
+        "dut_port": "JTAG",
+        "device": "d",
+        "serial_path": "210308A3BB8D",
+    }
+    out = checks.check_hardware(spec, _hw(spec), RES, "mini2", ["g"])
+    assert _status(out, "jtag", "JTAG") == ["unknown"]
     out = checks.check_hardware(spec, _hw(spec, jtag=False), RES, "mini2", ["g"])
     assert _status(out, "jtag", "JTAG") == ["unknown"]
     assert out.status != "drift"

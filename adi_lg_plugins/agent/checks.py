@@ -112,8 +112,9 @@ def _key(params: dict) -> str:
 def _compare_class(cls: str, want: list[dict], have: list[dict]) -> Item:
     # Secret values are redacted on at least one side; leave those keys out of the comparison.
     skip = {k for p in want + have for k, v in p.items() if v == REDACTED}
-    want = [{k: v for k, v in p.items() if k not in skip} for p in want]
-    have = [{k: v for k, v in p.items() if k not in skip} for p in have]
+    # An unset optional renders as null; a hand config omits it. Neither is a difference.
+    want = [{k: v for k, v in p.items() if k not in skip and v is not None} for p in want]
+    have = [{k: v for k, v in p.items() if k not in skip and v is not None} for p in have]
     if not have:
         return Item("config", cls, DRIFT, "rendered from NetBox but not in the deployed config")
     if not want:
@@ -344,7 +345,22 @@ def check_hardware(
     jtag = conns.get("jtag")
     if jtag:
         port, path = _port(jtag, "jtag"), jtag.get("serial_path")
-        if path and path not in links:
+        cable = str(path) if path and "/" not in str(path) else None
+        if cable is not None and any(c.serial == cable for c in hardware.jtag):
+            items.append(Item("jtag", port, PASS, f"JTAG cable {cable} is on the host"))
+        elif cable is not None:
+            # A cable serial, not a /dev path. Not FAIL: on-board probes only enumerate
+            # while the board is powered.
+            items.append(
+                Item(
+                    "jtag",
+                    port,
+                    UNKNOWN,
+                    f"JTAG cable {cable} is not on the host "
+                    "(on-board probes appear only while the board is on)",
+                )
+            )
+        elif path and path not in links:
             items.append(Item("jtag", port, FAIL, f"{path} is not on the host"))
         elif not hardware.jtag:
             # Not FAIL: on-board probes only enumerate while the board is powered.

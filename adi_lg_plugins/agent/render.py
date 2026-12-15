@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import posixpath
 import re
 from pathlib import Path
 
@@ -29,31 +28,13 @@ def _power_settings(spec: dict) -> dict:
 _JTAG_SERIAL = re.compile(r"[A-Za-z0-9_-]+")  # as XilinxDeviceJTAG.serial validates
 
 
-def _vivado_facts(path: str, hardware: HostHardware | None) -> dict:
-    """``vivado_version`` and ``xsdb_path`` of the scanned install at ``path``, or {}.
-
-    Only an install the host scan found with its xsdb (``Vitis/bin/xsdb`` beside it, as
-    the scan checks) gives them, so a ``vivado_path`` set by hand is never paired with
-    another install's facts.
-    """
-    install = next(
-        (v for v in (hardware.vivado if hardware else ()) if v.path == path and v.xsdb), None
-    )
-    if install is None:
-        return {}
-    facts = {"xsdb_path": posixpath.join(posixpath.dirname(path), "Vitis", "bin", "xsdb")}
-    version = re.search(r"/(\d{4}\.\d+)(?:/|$)", path)
-    if version:
-        facts["vivado_version"] = version[1]
-    return facts
-
-
 def template_context(spec: dict, hardware: HostHardware | None) -> dict:
     """The variables the exporter templates are rendered with; unset ones are left out.
 
     Precedence, lowest first: ``setup.defaults``, what the spec's connections give,
-    then the board's own ``template_vars``; the host scan fills Vivado facts that are
-    still unset (``vivado_path``, then that install's ``vivado_version`` and ``xsdb_path``).
+    then the board's own ``template_vars``; the host scan fills ``vivado_path`` if still
+    unset. ``vivado_version`` and ``xsdb_path`` are never scan-filled: XilinxVivadoTool
+    derives ``xsdb_path`` from ``vivado_path``, so they are set only by hand.
     """
     conns = spec.get("connections") or {}
     ctx: dict = dict((spec.get("setup") or {}).get("defaults") or {})
@@ -101,9 +82,6 @@ def template_context(spec: dict, hardware: HostHardware | None) -> dict:
     ctx.update(spec.get("template_vars") or {})
     if "vivado_path" not in ctx and hardware is not None and hardware.vivado_path:
         ctx["vivado_path"] = hardware.vivado_path
-    if ctx.get("vivado_path"):
-        for key, value in _vivado_facts(str(ctx["vivado_path"]), hardware).items():
-            ctx.setdefault(key, value)
     _check_numbers(ctx)
     return ctx
 

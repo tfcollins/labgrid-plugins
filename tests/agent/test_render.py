@@ -308,44 +308,48 @@ VIVADO = HostHardware(
 )
 
 
-def test_vivado_facts_from_host_scan(spec):
+def test_vivado_path_from_host_scan_only(spec):
+    # The scan fills vivado_path alone: XilinxVivadoTool derives xsdb_path from it, and a
+    # hand config that sets only vivado_path must render with no drift.
     ctx = render.template_context(spec, VIVADO)
     assert ctx["vivado_path"] == "/tools/Xilinx/2025.1/Vivado"
-    assert ctx["vivado_version"] == "2025.1"
-    assert ctx["xsdb_path"] == "/tools/Xilinx/2025.1/Vitis/bin/xsdb"
+    assert "vivado_version" not in ctx and "xsdb_path" not in ctx
 
 
-def test_vivado_facts_follow_a_template_vars_vivado_path(spec):
+def test_vivado_path_from_template_vars_gets_no_scan_facts(spec):
     spec["template_vars"] = {"vivado_path": "/tools/Xilinx/2023.2/Vivado"}
-    ctx = render.template_context(spec, VIVADO)
-    assert ctx["vivado_version"] == "2023.2"
-    assert ctx["xsdb_path"] == "/tools/Xilinx/2023.2/Vitis/bin/xsdb"
-    # A path the scan didn't find: nothing from the scan is paired with it.
-    spec["template_vars"] = {"vivado_path": "/custom/Vivado"}
     ctx = render.template_context(spec, VIVADO)
     assert "vivado_version" not in ctx and "xsdb_path" not in ctx
 
 
-def test_vivado_facts_template_vars_override_the_scan(spec):
+def test_vivado_version_and_xsdb_path_come_from_template_vars(spec):
     spec["template_vars"] = {"vivado_version": "2025.1.1", "xsdb_path": "/opt/xsdb"}
     ctx = render.template_context(spec, VIVADO)
     assert ctx["vivado_version"] == "2025.1.1"
     assert ctx["xsdb_path"] == "/opt/xsdb"
 
 
-def test_vivado_facts_need_an_install_with_xsdb(spec):
+def test_vivado_needs_an_install_with_xsdb(spec):
     hw = HostHardware(vivado=(VivadoInstall("/tools/Xilinx/2025.1/Vivado", False),))
     ctx = render.template_context(spec, hw)
     assert not {"vivado_path", "vivado_version", "xsdb_path"} & set(ctx)
 
 
 @pytest.mark.parametrize("template", JTAG_TEMPLATES)
-def test_vivado_version_and_xsdb_path_rendered_when_set(spec, template):
+def test_scanned_vivado_renders_only_vivado_path(spec, template):
     _spec_for(spec, template)
     tool = _group(spec, VIVADO)["XilinxVivadoTool"]
+    assert tool["vivado_path"] == "/tools/Xilinx/2025.1/Vivado"
+    assert "version" not in tool and tool.get("xsdb_path") is None
+
+
+@pytest.mark.parametrize("template", JTAG_TEMPLATES)
+def test_vivado_version_and_xsdb_path_rendered_when_set(spec, template):
+    _spec_for(spec, template)
+    spec["template_vars"].update(vivado_version="2025.1", xsdb_path="/x/xsdb")
+    tool = _group(spec, VIVADO)["XilinxVivadoTool"]
     assert tool["version"] == "2025.1"
-    assert tool["xsdb_path"] == "/tools/Xilinx/2025.1/Vitis/bin/xsdb"
-    assert "version" not in _group(spec)["XilinxVivadoTool"]
+    assert tool["xsdb_path"] == "/x/xsdb"
 
 
 def test_vivado_version_renders_as_a_string(spec):
