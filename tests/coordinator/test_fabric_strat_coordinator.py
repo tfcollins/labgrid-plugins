@@ -1,9 +1,11 @@
-"""BootFabric strategy exercised against the 'nuc' remote place.
+"""BootFabric strategy exercised against a vcu118 remote place (LG_PLACE, default nuc).
 
 Shared session / exporter / target plumbing is in conftest.py.
 """
 
 from __future__ import annotations
+
+import os
 
 import pytest
 from conftest import assert_bindings_populated, assert_linux_uname
@@ -13,9 +15,11 @@ pytestmark = pytest.mark.hardware
 
 @pytest.fixture(scope="module")
 def hw_target(hw_targets):
-    if "nuc" not in hw_targets:
-        pytest.skip("nuc place not available in this session")
-    return hw_targets["nuc"]
+    # CI sets LG_PLACE to the vcu118-tagged place it is testing.
+    place = os.environ.get("LG_PLACE", "nuc")
+    if place not in hw_targets:
+        pytest.skip(f"{place} place not available in this session")
+    return hw_targets[place]
 
 
 @pytest.fixture(scope="module")
