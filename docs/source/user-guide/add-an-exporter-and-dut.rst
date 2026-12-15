@@ -20,7 +20,8 @@ dashboard and the coordinator's gRPC address.
    exporter**.
 #. Select **Copy command** and paste it into a terminal on the exporter host
    as your regular user. The command uses ``curl … | bash`` with your dashboard's
-   address already filled in.
+   address already filled in. It installs the coordinator's version of
+   ``adi-lg`` in a Python virtual environment and opens ``adi-lg setup-exporter``.
 #. Enter the coordinator's gRPC address, a unique exporter name, and the
    hostname or IP that Labgrid clients can use to reach the exporter.
    For a new serial DUT, enter its device path, resource group, and baud

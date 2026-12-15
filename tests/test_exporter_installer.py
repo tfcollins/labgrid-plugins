@@ -1,112 +1,221 @@
-"""Exercise the installer without installing packages or touching systemd."""
+"""Exercise the bootstrap and Click setup without touching host services."""
 
 import os
 import shlex
 import shutil
 import subprocess
-import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
+from click.testing import CliRunner
+
+from adi_lg_plugins.tools import exporter_setup as setup
+from adi_lg_plugins.tools.cli import cli
 
 INSTALLER = Path(__file__).resolve().parents[1] / "scripts/install-exporter.sh"
 
 
-def test_generated_serial_yaml_and_ser2net_version(tmp_path):
-    yaml_path = tmp_path / "resources.yaml"
-    ser2net = tmp_path / "ser2net"
-    ser2net.write_text("#!/bin/sh\nprintf 'ser2net version %s\\n' \"$TEST_VERSION\"\n")
-    ser2net.chmod(0o700)
-    subprocess.run(
-        [
-            "bash",
-            "-c",
-            """
-source "$1"
-write_serial_config "$2" BOARD /dev/ttyUSB0 115200
-TEST_VERSION=4.6.1 ser2net_supported "$3"
-! TEST_VERSION=4.6.0 ser2net_supported "$3"
-TEST_VERSION=5.0.0 ser2net_supported "$3"
-""",
-            "test",
-            str(INSTALLER),
-            str(yaml_path),
-            str(ser2net),
-        ],
-        check=True,
-    )
-    assert yaml_path.read_text() == (
-        'BOARD:\n  console:\n    cls: RawSerialPort\n    port: "/dev/ttyUSB0"\n    speed: 115200\n'
-    )
-
-
 @pytest.mark.skipif(shutil.which("script") is None, reason="requires util-linux script")
-def test_piped_installer_runs_complete_service_flow(tmp_path):
+def test_piped_bootstrap_hands_terminal_to_adi_lg(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    config = tmp_path / "resources.yaml"
-    config.write_text("DUT: {}\n")
-    commands = tmp_path / "commands"
-    unit = tmp_path / "unit"
-
-    # Replace the environment checks and the package and service commands. No
-    # host service, dependency, coordinator, or credentials are used by this test.
-    setup = tmp_path / "setup.sh"
-    setup.write_text(INSTALLER.read_text().replace("-d /run/systemd/system", "-d /"))
+    bootstrap = tmp_path / "bootstrap.sh"
+    bootstrap.write_text(
+        INSTALLER.read_text().replace("-d /run/systemd/system && $EUID != 0", "-d /")
+    )
     mocks = {
-        "id": 'printf "lab-user\\n"',
-        "hostname": 'printf "bench\\n"',
-        "sudo": (
-            'printf "%s\\n" "$*" >> "$MOCK_COMMANDS"\n'
-            'if [[ $1 == bash ]]; then cat > "$MOCK_UNIT"; fi'
-        ),
-        "systemctl": "[[ $1 == is-active ]]",
-        "python3": """if [[ $1 == -m && $2 == venv ]]; then
-    mkdir -p "$3/bin" "$3/site-packages"
-    export MOCK_SITE="$3/site-packages"
-    cat > "$3/bin/python" <<PYTHON
+        "curl": 'printf "%s" "$1 $2" > "$4"',
+        "sudo": "exit 1",
+        "dpkg-query": 'printf "install ok installed\\ninstall ok installed\\n"',
+        "python3": """if [[ $* == '-m venv '* ]]; then
+    mkdir -p "$3/bin"
+    cat > "$3/bin/python" <<'PYTHON'
 #!/bin/bash
-[[ \\$* == *getsitepackages* ]] && printf '%s\\n' "$MOCK_SITE"
-exit 0
+printf '%s\\n' "$*" >> "$HOME/installs"
 PYTHON
-    cat > "$3/bin/labgrid-client" <<'CLIENT'
+    cat > "$3/bin/adi-lg" <<'CLI'
 #!/bin/bash
-if [[ $* != *--exporter* ]]; then printf 'bench/DUT/NetworkSerialPort\\n'; fi
-CLIENT
+[[ -t 0 ]] || exit 1
+read -r answer
+printf 'adi-lg %s answered %s\\n' "$*" "$answer"
+CLI
     chmod +x "$3/bin/"*
-else
-    exec "$REAL_PYTHON" "$@"
 fi""",
     }
     for name, body in mocks.items():
         command = bin_dir / name
         command.write_text(f"#!/bin/bash\n{body}\n")
         command.chmod(0o700)
-    env = {
-        **os.environ,
-        "PATH": f"{bin_dir}:{os.environ['PATH']}",
-        "HOME": str(tmp_path),
-        "MOCK_COMMANDS": str(commands),
-        "MOCK_UNIT": str(unit),
-        "REAL_PYTHON": sys.executable,
-    }
-    if os.geteuid() == 0:
-        pytest.skip("the installer deliberately rejects root")
-    result = subprocess.run(
-        [
-            "script",
-            "-qec",
-            f"cat {shlex.quote(str(setup))} | bash -s -- https://lab.example",
-            "/dev/null",
-        ],
-        input=f"\n\n\n{config}\nn\n\ny\n",
-        text=True,
-        capture_output=True,
-        timeout=15,
-        env=env,
+    for _ in range(2):
+        result = subprocess.run(
+            [
+                "script",
+                "-qec",
+                f"cat {shlex.quote(str(bootstrap))} | bash -s -- https://lab.example/",
+                "/dev/null",
+            ],
+            input="hello\n",
+            text=True,
+            capture_output=True,
+            timeout=15,
+            env={
+                **os.environ,
+                "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                "HOME": str(tmp_path),
+                "TMPDIR": str(tmp_path),
+            },
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (
+            "adi-lg setup-exporter --dashboard https://lab.example answered hello" in result.stdout
+        )
+    [install] = (tmp_path / "installs").read_text().splitlines()
+    assert install.startswith("-m pip install labgrid==26.0.1 ")
+    assert not list(tmp_path.glob("tmp.*"))
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    commands = []
+    units = []
+    events = []
+    resource_reads = []
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("labgrid-client", "labgrid-exporter"):
+        program = bin_dir / name
+        program.touch(mode=0o700)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(setup.sys, "executable", str(bin_dir / "python"))
+    monkeypatch.setattr(setup.sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(setup.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(setup.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr("pwd.getpwuid", lambda uid: SimpleNamespace(pw_name="bench-user"))
+    monkeypatch.setattr(setup.socket, "gethostname", lambda: "bench")
+    monkeypatch.setattr(setup.socket, "getfqdn", lambda: "bench.example")
+    monkeypatch.setattr(setup.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(setup.sysconfig, "get_path", lambda name: str(tmp_path))
+    monkeypatch.setattr(setup.time, "sleep", lambda seconds: None)
+    is_dir = Path.is_dir
+    monkeypatch.setattr(
+        Path, "is_dir", lambda path: path == Path("/run/systemd/system") or is_dir(path)
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "Exporter bench is running" in result.stdout
-    assert "enable --now labgrid-exporter-bench.service" in commands.read_text()
-    assert "User=lab-user" in unit.read_text()
-    assert f"--hostname=bench {config}" in unit.read_text()
+
+    def run(args, **kwargs):
+        commands.append(args)
+        if args[:2] == ["systemctl", "cat"]:
+            return SimpleNamespace(returncode=1)
+        if args[:2] == ("sudo", "bash"):
+            units.append(kwargs["input"])
+        if Path(args[0]).name == "labgrid-client":
+            if "-vv" in args:
+                return SimpleNamespace(stdout="")
+            resource_reads.append(args)
+            if len(resource_reads) == 1:
+                raise subprocess.TimeoutExpired(args, 10)
+            return SimpleNamespace(stdout="bench/dut/NetworkSerialPort")
+        return SimpleNamespace(returncode=0)
+
+    def post(url, **kwargs):
+        assert url == "https://lab.example/api/deployments/events"
+        assert kwargs["headers"] == {"Authorization": "Bearer token"}
+        assert kwargs["allow_redirects"] is False
+        events.append(kwargs["json"]["status"])
+        return SimpleNamespace(status_code=201)
+
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    monkeypatch.setattr(setup.requests, "post", post)
+    return SimpleNamespace(commands=commands, units=units, events=events)
+
+
+def test_cli_installs_generated_serial_yaml_and_reports_progress(tmp_path, monkeypatch, host):
+    monkeypatch.setattr(setup.Path, "is_char_device", lambda path: path == Path("/dev/tty"))
+    real_access = os.access
+    monkeypatch.setattr(
+        setup.os, "access", lambda path, mode: path == Path("/dev/tty") or real_access(path, mode)
+    )
+    monkeypatch.setattr(setup, "_serial_path", lambda dashboard: "/usr/bin")
+    result = CliRunner().invoke(
+        cli,
+        ["setup-exporter", "--dashboard", "https://lab.example"],
+        input="\n\n\n\n/dev/tty\nDUT\n\ntoken\ny\n",
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    config = tmp_path / ".local/share/labgrid-exporter/bench/resources.yaml"
+    assert yaml.safe_load(config.read_text()) == {
+        "DUT": {"console": {"cls": "RawSerialPort", "port": "/dev/tty", "speed": 115200}}
+    }
+    assert "bench/DUT/*" in result.output
+    assert "token" not in result.output.replace("Deployment token", "")
+    assert (
+        "sudo",
+        "systemctl",
+        "enable",
+        "--now",
+        "labgrid-exporter-bench.service",
+    ) in host.commands
+    [unit] = host.units
+    assert "User=bench-user" in unit
+    assert f"-c lab.example:20408 -n bench --hostname=bench.example {config}" in unit
+    assert host.events == [
+        "installer_started",
+        "packages_installed",
+        "setup_started",
+        "exporter_ready",
+    ]
+
+
+def test_cli_validates_existing_template_and_preserves_its_path(tmp_path, host):
+    config = tmp_path / "resources.yaml"
+    original = "{% include 'dut.yaml' %}"
+    config.write_text(original)
+    (tmp_path / "dut.yaml").write_text("{{ name }}: {thing: {cls: NetworkService}}\n")
+    result = CliRunner().invoke(
+        setup.setup_exporter_cmd, input=f"lab.example:20408\n\n\n{config}\nn\ny\n"
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert config.read_text() == original
+    assert f"--hostname=bench.example {config}" in host.units[0]
+    assert not host.events
+
+
+def test_cli_rejects_bad_yaml_before_install(tmp_path, host):
+    config = tmp_path / "resources.yaml"
+    config.write_text("DUT: [invalid")
+    result = CliRunner().invoke(
+        setup.setup_exporter_cmd, input=f"lab.example:20408\n\n\n{config}\n"
+    )
+    assert result.exit_code == 1
+    assert "Cannot load exporter YAML" in result.output
+    assert not host.units
+
+
+def test_cli_reports_systemd_failure(tmp_path, monkeypatch, host):
+    config = tmp_path / "resources.yaml"
+    config.write_text("DUT: {thing: {cls: NetworkService}}")
+    run = setup.subprocess.run
+
+    def fail_enable(args, **kwargs):
+        if args[:3] == ("sudo", "systemctl", "enable"):
+            raise subprocess.CalledProcessError(1, args)
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(setup.subprocess, "run", fail_enable)
+    result = CliRunner().invoke(
+        setup.setup_exporter_cmd,
+        ["--dashboard", "https://lab.example"],
+        input=f"\n\n\n{config}\nn\ntoken\ny\n",
+    )
+    assert result.exit_code == 1
+    assert host.events == ["installer_started", "packages_installed", "setup_started", "failed"]
+    assert "sudo failed" in result.output
+
+
+@pytest.mark.parametrize("version, supported", [("4.6.0", False), ("4.6.1", True), ("5.0.0", True)])
+def test_ser2net_version(tmp_path, version, supported):
+    program = tmp_path / "ser2net"
+    program.write_text(f"#!/bin/sh\nprintf 'ser2net version {version}\\n'\n")
+    program.chmod(0o700)
+    assert setup._supports_serial(program) is supported

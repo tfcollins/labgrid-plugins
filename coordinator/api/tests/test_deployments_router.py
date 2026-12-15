@@ -12,6 +12,7 @@ from app.auth.store import AuthStore
 from app.config import settings
 from app.deployments.store import DeploymentStore
 from app.recorder import Recorder
+from app.routers import deployments
 from app.routers.deployments import router
 
 TOKEN = "test-deployment-token-with-sufficient-entropy"
@@ -228,6 +229,19 @@ def test_installer_scripts_are_downloadable_without_session(deployment_client):
         assert response.headers["content-type"].startswith("text/plain")
         assert response.text.startswith("#!/usr/bin/env bash")
     assert deployment_client.get("/api/deployments").status_code == 401
+
+
+def test_exporter_package_is_downloadable_without_session(deployment_client, tmp_path, monkeypatch):
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    archive = scripts / "exporter-package.tar.gz"
+    archive.write_bytes(b"package archive")
+    monkeypatch.setattr(deployments, "__file__", str(tmp_path / "app/routers/deployments.py"))
+    deployment_client.cookies.clear()
+    response = deployment_client.get("/api/deployments/exporter-package.tar.gz")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/gzip"
+    assert response.content == archive.read_bytes()
 
 
 def test_exporter_ready_is_a_successful_terminal_stage(deployment_client):

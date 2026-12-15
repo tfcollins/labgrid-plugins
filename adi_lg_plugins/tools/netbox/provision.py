@@ -283,33 +283,17 @@ def render_and_validate(
 
 
 def _unit_text(coord: str, name: str, user: str, exporter_bin: str) -> str:
-    """Systemd unit text for `labgrid-exporter`, for remote-only paths.
+    from ..runner_setup.service import generate_exporter_service_unit
 
-    Deliberately not reusing
-    `adi_lg_plugins.tools.runner_setup.service.generate_exporter_service_unit`:
-    that helper calls `Path(resource_yaml).resolve()`, which assumes it's
-    generating a unit for the *local* host it runs on (how the existing
-    runner-setup wizard uses it). These paths only exist on the *remote*
-    exporter host, so the unit text is built directly from known remote
-    path strings instead - same [Unit]/[Service]/[Install] shape otherwise.
-    """
-    resource_path = f"/etc/labgrid/exporters/{name}/resources.yaml"
-    return f"""[Unit]
-Description=Labgrid Exporter ({name})
-After=network.target
-
-[Service]
-Type=simple
-User={user}
-WorkingDirectory=/etc/labgrid/exporters/{name}
-EnvironmentFile=-{EXPORTER_ENV_FILE}
-ExecStart={exporter_bin} -c {coord} -n {name} {resource_path}
-Restart=always
-RestartSec=5s
-
-[Install]
-WantedBy=multi-user.target
-"""
+    return generate_exporter_service_unit(
+        coord,
+        name,
+        Path(exporter_config(name)),
+        user,
+        exporter_bin=exporter_bin,
+        environment_file=EXPORTER_ENV_FILE,
+        remote=True,
+    )
 
 
 def check_prerequisites(ssh_host: str) -> str:

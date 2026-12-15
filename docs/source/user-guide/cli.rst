@@ -25,7 +25,24 @@ All commands support the following global option:
 Commands
 --------
 
-The CLI provides subcommands for different boot strategies.
+setup-exporter
+~~~~~~~~~~~~~~
+
+Configure an exporter and install it as a systemd service on the Linux host
+connected to the device under test. Run as a regular user with sudo access
+from a virtual environment containing Labgrid and labgrid-plugins.
+
+.. code-block:: bash
+
+    adi-lg setup-exporter --dashboard https://labgrid.example.com
+
+The command prompts for the coordinator, exporter name and address, and either
+an existing exporter YAML file or the details of a serial DUT. It checks
+that the exporter registers resources with the coordinator after startup.
+The optional ``--dashboard`` flag supplies a default coordinator hostname,
+enables token-based progress reporting, and lets setup download the ser2net
+build helper if needed. The command copied from the dashboard runs this same
+setup after preparing the Python environment. See :doc:`add-an-exporter-and-dut`.
 
 request
 ~~~~~~~

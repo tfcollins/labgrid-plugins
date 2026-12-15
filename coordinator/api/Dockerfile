@@ -17,9 +17,11 @@ RUN cp api-pyproject.toml pyproject.toml && pip install --no-cache-dir . && rm a
 #    Use --no-deps to skip heavy/system-bound deps (pytsk3, pylibiio, usbsdmux,
 #    fastmcp). Install only the runtime deps needed by power/outlet drivers
 #    that the API actually invokes via labgrid-client.
-COPY pyproject.toml /tmp/adi/pyproject.toml
+COPY pyproject.toml README.md /tmp/adi/
 COPY adi_lg_plugins /tmp/adi/adi_lg_plugins
-RUN pip install --no-cache-dir --no-deps /tmp/adi \
+RUN mkdir -p /app/scripts \
+    && tar -C /tmp/adi --sort=name --mtime=@0 --owner=0 --group=0 -czf /app/scripts/exporter-package.tar.gz . \
+    && pip install --no-cache-dir --no-deps /tmp/adi \
     && pip install --no-cache-dir \
         "pyvesync>=1.1.5,<3.0.0" \
         pysnmp \
