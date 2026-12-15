@@ -141,6 +141,8 @@ resource, duration, size, and end reason). Selecting one opens
 ``/recordings/:id``, which replays the session with the asciinema player.
 Admins can delete recordings from the list.
 
+.. _deployments-page:
+
 Deployments Page
 ----------------
 

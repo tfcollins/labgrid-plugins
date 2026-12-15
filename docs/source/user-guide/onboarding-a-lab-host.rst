@@ -57,7 +57,9 @@ Step 2 — deploy an exporter on each board host
 ----------------------------------------------
 
 Every host with physically attached hardware runs a labgrid **exporter** that registers its
-resources with the coordinator. Per host:
+resources with the coordinator. For guided setup, open **Deployments → Install an exporter** and follow
+:doc:`add-an-exporter-and-dut`. You can supply a prepared resource YAML to the
+installer. For manual setup, use these steps on each host:
 
 #. Copy a template from ``exporter_configs/templates/`` (``soc-sdmux.yaml``,
    ``soc-ssh.yaml``, ``soc-tftp.yaml``, ``zynqmp-jtag.yaml``, ``fabric-jtag.yaml``,
