@@ -4,5 +4,8 @@
   HomeAssistantOutlet:
     cls: HomeAssistantOutlet
     entity_id: "{{ power_outlet }}"
+{%- if (power_delay | default('')) != '' %}
+    delay: {{ power_delay | float }}
+{%- endif %}
     url: '{{ env["HOMEASSISTANT_URL"] }}'
     token: '{{ env["HOMEASSISTANT_TOKEN"] }}'

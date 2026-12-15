@@ -10,22 +10,32 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, StringConstraints
 
 logger = logging.getLogger(__name__)
 
 
-class BoardCarrier(BaseModel):
-    """Per-carrier catalog entry. Empty today; extensible.
+NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
-    `extra="allow"` lets future per-surface fields (e.g. a MATLAB board
-    name, a flash method) be added to the data file without breaking
-    older parsers.
-    """
+
+class BoardHealthCheck(BaseModel):
+    """Optional boot source and hardware checks for a board on one carrier."""
+
+    model_config = {"extra": "forbid"}
+
+    boot_source: Literal["preloaded-sd"] | None = None
+    model_contains: NonEmptyText | None = None
+    iio_devices: list[NonEmptyText] = []
+
+
+class BoardCarrier(BaseModel):
+    """Per-carrier catalog metadata, extensible by individual consumers."""
 
     model_config = {"extra": "allow"}
+    health_check: BoardHealthCheck | None = None
 
 
 class FlashConfig(BaseModel):

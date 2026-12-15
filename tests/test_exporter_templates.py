@@ -66,10 +66,27 @@ def _power_answers(power: str) -> dict[str, str]:
     return sample_context(power_types.POWER_TYPES[power])
 
 
-def _load_as_exporter(template: Path, power: str):
-    path, groups = provision.render_and_validate(
-        template, {**REQUIRED_FIELDS, **_power_answers(power)}, EXPORTER_CONFIGS_DIR
-    )
+# Every optional variable that turns on a key or resource, as NetBox or the host scan
+# would give it, so the conditional blocks are checked too.
+OPTIONAL_FIELDS = {
+    "jtag": "true",
+    "jtag_serial": "210308AB1234",
+    "vivado_version": "2025.1",
+    "xsdb_path": "/tools/Xilinx/2025.1/Vitis/bin/xsdb",
+    "kuiper_release": "2023_R2_P1",
+    "use_with_sdmux": "true",
+    "tftp_address": "10.0.0.156",
+    "tftp_port": "69",
+    "tftp_root": "/var/lib/tftpboot",
+    "power_delay": "3",
+}
+
+
+def _load_as_exporter(template: Path, power: str, optional: bool = False):
+    context = {**REQUIRED_FIELDS, **_power_answers(power)}
+    if optional:
+        context = {**OPTIONAL_FIELDS, **context}
+    path, groups = provision.render_and_validate(template, context, EXPORTER_CONFIGS_DIR)
     env = {"env": EXPORTER_ENV, "isolated": False, "hostname": "h", "name": "n"}
     return path, groups, ResourceConfig(str(path), env).data
 
@@ -128,11 +145,12 @@ def test_template_has_a_one_line_title(template):
     assert title and "\n" not in title and not title.startswith("##")
 
 
+@pytest.mark.parametrize("optional", [False, True], ids=["required", "optional"])
 @pytest.mark.parametrize("power", POWER)
 @pytest.mark.parametrize("template", TEMPLATES, ids=lambda p: p.stem)
-def test_template_exports_everything_its_strategy_binds(template, power):
+def test_template_exports_everything_its_strategy_binds(template, power, optional):
     strategy = provision.template_strategy(template)
-    _, groups, data = _load_as_exporter(template, power)
+    _, groups, data = _load_as_exporter(template, power, optional)
     assert len(groups) == 1
     exported = [_client_cls(params["cls"]) for params in data[groups[0]].values()]
 
@@ -152,13 +170,14 @@ def test_template_exports_everything_its_strategy_binds(template, power):
     assert not problems, f"{template.name} ({power}) for {strategy}: {problems}"
 
 
+@pytest.mark.parametrize("optional", [False, True], ids=["required", "optional"])
 @pytest.mark.parametrize("power", POWER)
 @pytest.mark.parametrize("template", TEMPLATES, ids=lambda p: p.stem)
-def test_exported_adi_resources_accept_their_rendered_parameters(template, power):
+def test_exported_adi_resources_accept_their_rendered_parameters(template, power, optional):
     """The client builds ADI resources from these exact params; bad fields fail there."""
     from labgrid import Target
 
-    _, groups, data = _load_as_exporter(template, power)
+    _, groups, data = _load_as_exporter(template, power, optional)
     for name, params in data[groups[0]].items():
         params = dict(params)
         cls = target_factory.resources[params.pop("cls")]

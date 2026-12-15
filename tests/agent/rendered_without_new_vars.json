@@ -1,0 +1,317 @@
+{
+  "fabric-jtag/bare": {
+    "ZCU102_AD9081": {
+      "HomeAssistantOutlet": {
+        "cls": "HomeAssistantOutlet",
+        "entity_id": "switch.lab_outlet_4",
+        "token": "<redacted>",
+        "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
+      },
+      "NetworkService": {
+        "address": "10.0.0.157",
+        "cls": "NetworkService",
+        "password": "<redacted>",
+        "username": "root"
+      },
+      "RawSerialPort": {
+        "cls": "RawSerialPort",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "speed": 115200
+      },
+      "XilinxDeviceJTAG": {
+        "bitstream_path": "/srv/system_top.bit",
+        "cls": "XilinxDeviceJTAG",
+        "kernel_path": "/srv/simpleImage.strip",
+        "microblaze_target": 3,
+        "root_target": 1
+      },
+      "XilinxVivadoTool": {
+        "cls": "XilinxVivadoTool",
+        "vivado_path": "/tools/Xilinx/2025.1/Vivado",
+        "xsdb_path": null
+      }
+    }
+  },
+  "rpi-ssh/bare": {
+    "RPI_CM4": {
+      "HomeAssistantOutlet": {
+        "cls": "HomeAssistantOutlet",
+        "entity_id": "switch.lab_outlet_4",
+        "token": "<redacted>",
+        "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
+      },
+      "NetworkService": {
+        "address": "10.0.0.157",
+        "cls": "NetworkService",
+        "password": "<redacted>",
+        "username": "root"
+      },
+      "RawSerialPort": {
+        "cls": "RawSerialPort",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "speed": 115200
+      }
+    }
+  },
+  "soc-sdmux/bare": {
+    "ZCU102_AD9081": {
+      "HomeAssistantOutlet": {
+        "cls": "HomeAssistantOutlet",
+        "entity_id": "switch.lab_outlet_4",
+        "token": "<redacted>",
+        "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
+      },
+      "KuiperRelease": {
+        "BOOTBIN_path": null,
+        "cache_path": "/tmp/kuiper_cache",
+        "cls": "KuiperRelease",
+        "device_tree_path": null,
+        "kernel_path": null,
+        "release_version": "2023_R2_P1"
+      },
+      "MassStorageDevice": {
+        "cls": "MassStorageDevice",
+        "path": "/dev/disk/by-id/usb-LinuxAut_sdmux_HS-SD_MMC_000000001234-0:0-part1",
+        "use_with_sdmux": true
+      },
+      "NetworkService": {
+        "address": "10.0.0.157",
+        "cls": "NetworkService",
+        "password": "<redacted>",
+        "username": "root"
+      },
+      "RawSerialPort": {
+        "cls": "RawSerialPort",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "speed": 115200
+      },
+      "USBSDMuxDevice": {
+        "cls": "USBSDMuxDevice",
+        "control_path": "/dev/sg0"
+      }
+    }
+  },
+  "soc-sdmux/kuiper": {
+    "ZCU102_AD9081": {
+      "HomeAssistantOutlet": {
+        "cls": "HomeAssistantOutlet",
+        "entity_id": "switch.lab_outlet_4",
+        "token": "<redacted>",
+        "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
+      },
+      "KuiperRelease": {
+        "BOOTBIN_path": "release:zynqmp-zcu102-rev10-ad9081/m8_l4/BOOT.BIN",
+        "cache_path": "/tmp/kuiper_cache",
+        "cls": "KuiperRelease",
+        "device_tree_path": "release:zynqmp-zcu102-rev10-ad9081/m8_l4/m8_l4_vcxo122p88/system.dtb",
+        "kernel_path": "release:zynqmp-common/Image",
+        "release_version": "2023_R2_P1"
+      },
+      "MassStorageDevice": {
+        "cls": "MassStorageDevice",
+        "path": "/dev/disk/by-id/usb-LinuxAut_sdmux_HS-SD_MMC_000000001234-0:0-part1",
+        "use_with_sdmux": true
+      },
+      "NetworkService": {
+        "address": "10.0.0.157",
+        "cls": "NetworkService",
+        "password": "<redacted>",
+        "username": "root"
+      },
+      "RawSerialPort": {
+        "cls": "RawSerialPort",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "speed": 115200
+      },
+      "USBSDMuxDevice": {
+        "cls": "USBSDMuxDevice",
+        "control_path": "/dev/sg0"
+      }
+    }
+  },
+  "soc-selmap/bare": {
+    "ZCU102_AD9081": {
+      "HomeAssistantOutlet": {
+        "cls": "HomeAssistantOutlet",
+        "entity_id": "switch.lab_outlet_4",
+        "token": "<redacted>",
+        "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
+      },
+      "NetworkService": {
+        "address": "10.0.0.157",
+        "cls": "NetworkService",
+        "password": "<redacted>",
+        "username": "root"
+      },
+      "RawSerialPort": {
+        "cls": "RawSerialPort",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "speed": 115200
+      }
+    }
+  },
+  "soc-ssh/bare": {
+    "ZCU102_AD9081": {
+      "HomeAssistantOutlet": {
+        "cls": "HomeAssistantOutlet",
+        "entity_id": "switch.lab_outlet_4",
+        "token": "<redacted>",
+        "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
+      },
+      "KuiperRelease": {
+        "BOOTBIN_path": null,
+        "cache_path": "/tmp/kuiper_cache",
+        "cls": "KuiperRelease",
+        "device_tree_path": null,
+        "kernel_path": null,
+        "release_version": "2023_R2_P1"
+      },
+      "NetworkService": {
+        "address": "10.0.0.157",
+        "cls": "NetworkService",
+        "password": "<redacted>",
+        "username": "root"
+      },
+      "RawSerialPort": {
+        "cls": "RawSerialPort",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "speed": 115200
+      }
+    }
+  },
+  "soc-ssh/kuiper": {
+    "ZCU102_AD9081": {
+      "HomeAssistantOutlet": {
+        "cls": "HomeAssistantOutlet",
+        "entity_id": "switch.lab_outlet_4",
+        "token": "<redacted>",
+        "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
+      },
+      "KuiperRelease": {
+        "BOOTBIN_path": "release:zynqmp-zcu102-rev10-ad9081/m8_l4/BOOT.BIN",
+        "cache_path": "/tmp/kuiper_cache",
+        "cls": "KuiperRelease",
+        "device_tree_path": "release:zynqmp-zcu102-rev10-ad9081/m8_l4/m8_l4_vcxo122p88/system.dtb",
+        "kernel_path": "release:zynqmp-common/Image",
+        "release_version": "2023_R2_P1"
+      },
+      "NetworkService": {
+        "address": "10.0.0.157",
+        "cls": "NetworkService",
+        "password": "<redacted>",
+        "username": "root"
+      },
+      "RawSerialPort": {
+        "cls": "RawSerialPort",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "speed": 115200
+      }
+    }
+  },
+  "soc-tftp/bare": {
+    "ZCU102_AD9081": {
+      "HomeAssistantOutlet": {
+        "cls": "HomeAssistantOutlet",
+        "entity_id": "switch.lab_outlet_4",
+        "token": "<redacted>",
+        "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
+      },
+      "KuiperRelease": {
+        "BOOTBIN_path": null,
+        "cache_path": "/tmp/kuiper_cache",
+        "cls": "KuiperRelease",
+        "device_tree_path": null,
+        "kernel_path": null,
+        "release_version": "2023_R2_P1"
+      },
+      "NetworkService": {
+        "address": "10.0.0.157",
+        "cls": "NetworkService",
+        "password": "<redacted>",
+        "username": "root"
+      },
+      "RawSerialPort": {
+        "cls": "RawSerialPort",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "speed": 115200
+      },
+      "XilinxDeviceJTAG": {
+        "cls": "XilinxDeviceJTAG",
+        "root_target": 1
+      },
+      "XilinxVivadoTool": {
+        "cls": "XilinxVivadoTool",
+        "vivado_path": "/tools/Xilinx/2025.1/Vivado",
+        "xsdb_path": null
+      }
+    }
+  },
+  "soc-tftp/kuiper": {
+    "ZCU102_AD9081": {
+      "HomeAssistantOutlet": {
+        "cls": "HomeAssistantOutlet",
+        "entity_id": "switch.lab_outlet_4",
+        "token": "<redacted>",
+        "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
+      },
+      "KuiperRelease": {
+        "BOOTBIN_path": "release:zynqmp-zcu102-rev10-ad9081/m8_l4/BOOT.BIN",
+        "cache_path": "/tmp/kuiper_cache",
+        "cls": "KuiperRelease",
+        "device_tree_path": "release:zynqmp-zcu102-rev10-ad9081/m8_l4/m8_l4_vcxo122p88/system.dtb",
+        "kernel_path": "release:zynqmp-common/Image",
+        "release_version": "2023_R2_P1"
+      },
+      "NetworkService": {
+        "address": "10.0.0.157",
+        "cls": "NetworkService",
+        "password": "<redacted>",
+        "username": "root"
+      },
+      "RawSerialPort": {
+        "cls": "RawSerialPort",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "speed": 115200
+      },
+      "XilinxDeviceJTAG": {
+        "cls": "XilinxDeviceJTAG",
+        "root_target": 1
+      },
+      "XilinxVivadoTool": {
+        "cls": "XilinxVivadoTool",
+        "vivado_path": "/tools/Xilinx/2025.1/Vivado",
+        "xsdb_path": null
+      }
+    }
+  },
+  "zynqmp-jtag/bare": {
+    "ZCU102_AD9081": {
+      "HomeAssistantOutlet": {
+        "cls": "HomeAssistantOutlet",
+        "entity_id": "switch.lab_outlet_4",
+        "token": "<redacted>",
+        "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
+      },
+      "NetworkService": {
+        "address": "10.0.0.157",
+        "cls": "NetworkService",
+        "password": "<redacted>",
+        "username": "root"
+      },
+      "RawSerialPort": {
+        "cls": "RawSerialPort",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "speed": 115200
+      },
+      "XilinxDeviceJTAG": {
+        "cls": "XilinxDeviceJTAG",
+        "root_target": 1
+      },
+      "XilinxVivadoTool": {
+        "cls": "XilinxVivadoTool",
+        "vivado_path": "/tools/Xilinx/2025.1/Vivado",
+        "xsdb_path": null
+      }
+    }
+  }
+}

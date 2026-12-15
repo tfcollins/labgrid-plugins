@@ -6,6 +6,8 @@ the ordered procedure for bringing **hardware online** so that consumer repos ca
 and run on it: stand up a coordinator, deploy an exporter on each board host, publish places
 and catalog entries, and register the self-hosted runners that execute the per-board CI legs.
 
+If your coordinator is already running, start with :doc:`add-an-exporter-and-dut`.
+
 .. admonition:: Who this is for
    :class: note
 

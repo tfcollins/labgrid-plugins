@@ -36,6 +36,9 @@ export interface HealthCheckRunSummary {
   ip_address: string | null;
   iiod_reachable: boolean;
   drivers?: string[] | null;
+  boot_source?: "preloaded-sd" | null;
+  boot_model?: string | null;
+  uname?: string | null;
   error_message: string | null;
   trigger: "manual" | "scheduled";
   triggered_by: string | null;
@@ -54,6 +57,7 @@ export interface BoardHealthPlace {
   boot_strategy: string | null;
   acquired: string | null;
   default_image: string | null;
+  boot_source?: "preloaded-sd" | null;
   last_run: HealthCheckRunSummary | null;
 }
 

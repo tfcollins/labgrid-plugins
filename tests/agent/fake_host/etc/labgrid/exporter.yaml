@@ -1,0 +1,18 @@
+## shared exporter: two places
+tlab:
+  USBSerialPort:
+    match:
+      ID_PATH: pci-0000:00:14.0-usb-0:1:1.0
+  HomeAssistantPowerPort:
+    url: '{{ env["HOMEASSISTANT_URL"] }}'
+    token: '{{ env["HOMEASSISTANT_TOKEN"] }}'
+    entity: switch.tlab
+vpk180:
+  USBSerialPort:
+    match:
+      ID_PATH: pci-0000:00:14.0-usb-0:2:1.0
+  NetworkPowerPort:
+    model: apc
+    host: pdu.lab
+    index: 3
+    password: hunter2

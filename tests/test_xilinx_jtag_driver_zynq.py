@@ -212,3 +212,22 @@ def test_run_xsdb_remote_stages_and_prefixes():
     stage.assert_called_once()
     assert run.call_args[0][0] == ["ssh", "exp.host", "--", "xsdb", "/tmp/stage/x.tcl"]
     assert out == "JTAG connected"
+
+
+def test_load_zynq_uboot_halts_a_running_sd_boot_before_ps7_init(driver):
+    """A working SD card has the core running with the MMU on by the time
+    ps7_init starts (lablp: MMU section translation fault at 0xF8007080)."""
+    driver.load_zynq_uboot("/tmp/init.tcl", "/tmp/u-boot.elf", bitstream_path="/tmp/b.bit")
+    tcl = driver._captured[0]
+    i_rst = tcl.index("rst -system")
+    i_stop = tcl.index("catch {stop}")
+    i_force = tcl.index("configparams force-mem-accesses 1")
+    assert i_rst < i_stop < i_force < tcl.index("fpga -f") < tcl.index("source /tmp/init.tcl")
+
+
+def test_load_zynq_uboot_resets_cpu0_after_ps_init_before_download(driver):
+    driver.load_zynq_uboot("/tmp/init.tcl", "/tmp/u-boot.elf", fsbl_elf="/tmp/fsbl.elf")
+    tcl = driver._captured[0]
+    i_post = tcl.index("ps7_post_config")
+    i_cpu = tcl.index("rst -processor")
+    assert i_post < i_cpu < tcl.index("dow /tmp/fsbl.elf") < tcl.index("dow /tmp/u-boot.elf")

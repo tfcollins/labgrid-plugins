@@ -1,4 +1,4 @@
-"""Board health check: boot with golden boot files and verify shell + network + iiod."""
+"""Boot a board and verify its shell, hardware identity, network and iiod."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ import tempfile
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 import click
 from rich.console import Console
@@ -49,6 +50,8 @@ class HealthCheckResult:
     error_message: str | None = None
     uname: str | None = None
     drivers: list[str] | None = None
+    boot_source: str | None = None
+    boot_model: str | None = None
 
 
 def _log_step(step: int, total: int, msg: str) -> None:
@@ -69,20 +72,29 @@ def _log_info(msg: str) -> None:
     sys.stderr.flush()
 
 
-def _get_catalog_image(api_url: str, daughter_board: str) -> str | None:
-    """Fetch default golden boot image from coordinator catalog."""
+def _get_catalog_entry(api_url: str, daughter_board: str) -> dict[str, Any]:
+    """Fetch the board's boot settings from the coordinator catalog."""
     try:
         url = _api_url(api_url)
         data = _get_json(f"{url.rstrip('/')}/api/catalog", timeout=5.0)
         boards = data.get("boards", {})
         if daughter_board in boards:
-            return boards[daughter_board].get("image")
-        # Check aliases
-        for _b_name, b_info in boards.items():
-            if daughter_board in b_info.get("aliases", []):
-                return b_info.get("image")
+            return boards[daughter_board]
+        for entry in boards.values():
+            if daughter_board in entry.get("aliases", []):
+                return entry
     except Exception as e:
-        logger.warning("Could not query catalog for golden image: %s", e)
+        logger.warning("Could not query board catalog: %s", e)
+    return {}
+
+
+def _read_dut_lines(target: Any, command: str) -> list[str] | None:
+    try:
+        out, _, rc = get_dut_shell(target).run(command)
+        if rc == 0:
+            return [line.strip() for line in out if line.strip()]
+    except Exception as e:
+        logger.debug("Could not read DUT data with %s: %s", command, e)
     return None
 
 
@@ -175,12 +187,17 @@ def run_health_check(
         f"daughter-board={place.daughter_board or 'none'}, strategy={place.boot_strategy}"
     )
 
-    # 2. Resolve golden image
-    _log_step(2, 7, "Resolving golden boot image...")
-    resolved_image = image
-    if not resolved_image and place.daughter_board:
-        resolved_image = _get_catalog_image(api, place.daughter_board)
-    _log_info(f"Target golden boot image: {resolved_image or '(default catalog image)'}")
+    _log_step(2, 7, "Resolving boot configuration...")
+    entry = _get_catalog_entry(api, place.daughter_board)
+    health_check = entry.get("carriers", {}).get(place.carrier, {}).get("health_check") or {}
+    boot_source = health_check.get("boot_source")
+    resolved_image = None if boot_source == "preloaded-sd" else image or entry.get("image")
+    if boot_source == "preloaded-sd":
+        _log_info("Booting existing SD image")
+        if image:
+            _log_info(f"Image override {image} ignored for preloaded SD")
+    else:
+        _log_info(f"Target golden boot image: {resolved_image or '(strategy default)'}")
 
     # 3. Check acquisition status
     _log_step(3, 7, f"Checking acquisition status and acquiring place '{place_name}'...")
@@ -191,6 +208,7 @@ def run_health_check(
             status="busy",
             boot_strategy=place.boot_strategy,
             image=resolved_image,
+            boot_source=boot_source,
             error_message=f"Place '{place_name}' is currently acquired by another user or job",
             duration=time.monotonic() - start_time,
         )
@@ -206,6 +224,7 @@ def run_health_check(
             status="error",
             boot_strategy=place.boot_strategy,
             image=resolved_image,
+            boot_source=boot_source,
             error_message=f"Failed to acquire place '{place_name}': {e}",
             duration=time.monotonic() - start_time,
         )
@@ -214,6 +233,13 @@ def run_health_check(
     env_path = Path(temp_dir) / "env.yaml"
     target = None
     strategy = None
+    result = HealthCheckResult(
+        place=place_name,
+        status="failed",
+        boot_strategy=place.boot_strategy,
+        image=resolved_image,
+        boot_source=boot_source,
+    )
 
     try:
         # 5. Render environment yaml and initialize target
@@ -237,7 +263,7 @@ def run_health_check(
                 _log_info(
                     f"No KuiperRelease on this place; catalog image {resolved_image} not applied"
                 )
-                resolved_image = None
+                result.image = None
 
         strategy_name = place.boot_strategy
         strategy = target.get_driver(strategy_name)
@@ -252,80 +278,54 @@ def run_health_check(
         strategy.transition("shell")
         _log_info("Target successfully booted and reached Linux shell prompt!")
 
-        # 7. Resolve DUT IP address
+        model = _read_dut_lines(target, r"tr -d '\000' </proc/device-tree/model")
+        if model:
+            result.boot_model = model[0]
+            _log_info(f"Booted model: {result.boot_model}")
+        kernel = _read_dut_lines(target, "uname -a")
+        if kernel:
+            result.uname = kernel[0]
+            _log_info(f"System kernel: {result.uname}")
+
+        expected_model = health_check.get("model_contains")
+        if expected_model and expected_model.casefold() not in (result.boot_model or "").casefold():
+            observed = result.boot_model or "unknown model"
+            raise ProvisionError(
+                f"Boot identity mismatch: expected {expected_model} on {place.carrier}, booted {observed}"
+            )
+
+        expected_devices = health_check.get("iio_devices", [])
+        if fetch_drivers or expected_devices:
+            cmd = 'for d in /sys/bus/iio/devices/iio:device*; do [ ! -f "$d/name" ] || cat "$d/name"; done'
+            result.drivers = _read_dut_lines(target, cmd)
+            if result.drivers:
+                _log_info(
+                    f"Discovered {len(result.drivers)} IIO driver(s): {', '.join(result.drivers)}"
+                )
+        missing_devices = sorted(set(expected_devices) - set(result.drivers or []))
+        if missing_devices:
+            raise ProvisionError(f"Missing expected IIO devices: {', '.join(missing_devices)}")
+
         _log_step(6, 7, "Resolving live DUT IP address (waiting for DHCP lease)...")
         uri = resolve_uri(target, wait=90.0)
-        ip_addr = uri[3:] if uri.startswith("ip:") else uri
-        _log_info(f"Live DUT IP address resolved: {ip_addr}")
+        result.ip_address = uri[3:] if uri.startswith("ip:") else uri
+        _log_info(f"Live DUT IP address resolved: {result.ip_address}")
 
-        # 8. Verify iiod service
         _log_step(7, 7, f"Verifying IIO daemon (iiod) on {uri} (port 30431)...")
         verify_iio_context(uri, timeout=60.0)
-        iiod_ok = True
+        result.iiod_reachable = True
         _log_info("libIIO context responsive and verified healthy!")
-
-        # 9. Sanity check: uname
-        uname_str = None
-        try:
-            out, _, rc = get_dut_shell(target).run("uname -a")
-            if rc == 0 and out:
-                uname_str = out[0].strip()
-                _log_info(f"System kernel: {uname_str}")
-        except Exception:
-            pass
-
-        # 10. Query discovered IIO device drivers if requested
-        drivers_list: list[str] | None = None
-        if fetch_drivers:
-            _log_info("Querying discovered IIO device drivers from DUT (/sys/bus/iio)...")
-            cmd = 'for d in /sys/bus/iio/devices/iio:device*; do [ -f "$d/name" ] && cat "$d/name"; done'
-            try:
-                out, _, rc = get_dut_shell(target).run(cmd)
-                if rc == 0 and out:
-                    drivers_list = [line.strip() for line in out if line.strip()]
-                    _log_info(
-                        f"Discovered {len(drivers_list)} IIO driver(s): {', '.join(drivers_list)}"
-                    )
-            except Exception as e:
-                logger.debug("Failed querying IIO drivers: %s", e)
-
-        duration = time.monotonic() - start_time
-        _log_info(f"✓ Health check completed successfully in {duration:.1f}s")
-        return HealthCheckResult(
-            place=place_name,
-            status="passed",
-            boot_strategy=strategy_name,
-            image=resolved_image,
-            ip_address=ip_addr,
-            iiod_reachable=iiod_ok,
-            duration=duration,
-            uname=uname_str,
-            drivers=drivers_list,
-        )
-
+        result.status = "passed"
     except ProvisionError as e:
-        duration = time.monotonic() - start_time
-        _log_info(f"✗ Boot verification error after {duration:.1f}s: {e}")
-        return HealthCheckResult(
-            place=place_name,
-            status="failed",
-            boot_strategy=place.boot_strategy,
-            image=resolved_image,
-            error_message=f"Boot verification error: {e}",
-            duration=duration,
-        )
+        result.error_message = f"Boot verification error: {e}"
     except Exception as e:
-        duration = time.monotonic() - start_time
-        _log_info(f"✗ Unexpected health check error after {duration:.1f}s: {e}")
-        return HealthCheckResult(
-            place=place_name,
-            status="failed",
-            boot_strategy=place.boot_strategy,
-            image=resolved_image,
-            error_message=f"Unexpected health check error: {e}",
-            duration=duration,
-        )
+        result.error_message = f"Unexpected health check error: {e}"
     finally:
+        result.duration = time.monotonic() - start_time
+        if result.error_message:
+            _log_info(f"✗ Health check failed after {result.duration:.1f}s: {result.error_message}")
+        elif result.status == "passed":
+            _log_info(f"✓ Health check completed successfully in {result.duration:.1f}s")
         # 10. Clean up
         if power_down and strategy is not None:
             try:
@@ -344,6 +344,7 @@ def run_health_check(
         _release_place(coord, place_name)
         _log_info(f"Released place '{place_name}' on coordinator {coord}")
         shutil.rmtree(temp_dir, ignore_errors=True)
+    return result
 
 
 @click.command(name="health-check")
@@ -384,7 +385,12 @@ def health_check_cmd(place, coord, image, power_down, fetch_drivers, timeout, js
                 f"[bold green]✓ Health check passed for '{res.place}' in {res.duration:.1f}s[/bold green]"
             )
             console.print(f"  • Strategy: {res.boot_strategy}")
-            console.print(f"  • Image: {res.image or '(default)'}")
+            if res.boot_source == "preloaded-sd":
+                console.print("  • Boot source: Existing SD image")
+            else:
+                console.print(f"  • Image: {res.image or '(strategy default)'}")
+            if res.boot_model:
+                console.print(f"  • Booted model: {res.boot_model}")
             console.print(f"  • IP Address: {res.ip_address}")
             console.print(f"  • IIOD Reachable: {res.iiod_reachable}")
             if res.uname:

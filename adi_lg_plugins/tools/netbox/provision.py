@@ -18,6 +18,7 @@ import re
 import shlex
 import tempfile
 import time
+from collections.abc import Collection
 from pathlib import Path
 from types import ModuleType
 
@@ -70,6 +71,13 @@ TEMPLATE_FIELDS = {
     "kernel_path": "MicroBlaze kernel (.strip) on the test runner, or exporter:<path>",
     "vivado_path": "Vivado install directory on the exporter host",
     "xsdb_path": "xsdb executable on the exporter host (unset: Vitis/bin/xsdb beside Vivado)",
+    "vivado_version": "Vivado version, e.g. 2025.1 (unset: not given to XilinxVivadoTool)",
+    "jtag": "Board has a JTAG cable too, so the JTAG device is exported (true/false)",
+    "jtag_serial": "JTAG cable serial number, to pick the cable when the host has several",
+    "use_with_sdmux": "Boot partition is reached through the SD mux (true/false)",
+    "tftp_address": "TFTP server address the board loads from (unset: no TFTP server exported)",
+    "tftp_port": "TFTP server port (unset: 3069)",
+    "tftp_root": "TFTP server root directory on the exporter host (unset: /var/lib/tftpboot)",
     "variant": "Raspberry Pi model, naming the resource group RPI_<model> (e.g. CM4, PI4)",
 }
 
@@ -135,20 +143,54 @@ def template_title(template_path: Path) -> str:
 
 
 _RESOURCE_CLASS = re.compile(r"^\s*cls:\s*([A-Za-z_][A-Za-z0-9_]*)\s*$", re.M)
+_IF_TAG = re.compile(r"\{%-?\s*(if|endif)\b.*?-?%\}", re.S)
+
+
+def _without_blocks(text: str, drop=lambda tag: True) -> str:
+    """``text`` less each ``{% if %}`` ... ``{% endif %}`` block whose opening tag ``drop`` takes.
+
+    The default drops every block. Blocks that are kept keep their tags, so the rest
+    still parses as Jinja.
+    """
+    kept, stack, pos = [], [], 0  # stack: for each open block, whether it is dropped
+    for tag in _IF_TAG.finditer(text):
+        if tag.group(1) == "if":
+            dropped = drop(tag.group(0))
+            if dropped and not any(stack):
+                kept.append(text[pos : tag.start()])
+            stack.append(dropped)
+        elif stack and stack.pop() and not any(stack):
+            pos = tag.end()
+    if not any(stack):
+        kept.append(text[pos:])
+    return "".join(kept)
 
 
 def template_resources(template_path: Path) -> set[str]:
-    """Resource classes a template exports, from its ``cls:`` lines."""
-    return set(_RESOURCE_CLASS.findall(template_path.read_text()))
+    """Resource classes a template always exports, from its ``cls:`` lines.
+
+    A resource inside an ``{% if %}`` block (exported only when a variable is set, e.g.
+    KuiperRelease when ``kuiper_release`` is) is left out: a board doesn't need it for
+    the template to fit.
+    """
+    return set(_RESOURCE_CLASS.findall(_without_blocks(template_path.read_text())))
 
 
-def discover_template_vars(template_path: Path) -> set[str]:
-    """Undeclared Jinja2 variables referenced by the template."""
+def discover_template_vars(template_path: Path, off: Collection[str] = ()) -> set[str]:
+    """Undeclared Jinja2 variables referenced by the template.
+
+    Variables used only inside an ``{% if %}`` block that tests one of the ``off`` flags
+    (e.g. ``jtag`` for a board without a JTAG cable) are left out.
+    """
     jinja2 = _require_jinja2()
     from jinja2 import meta
 
+    text = template_path.read_text()
+    if off:
+        names = re.compile(r"\b(?:" + "|".join(re.escape(v) for v in off) + r")\b")
+        text = _without_blocks(text, lambda tag: bool(names.search(tag)))
     env = jinja2.Environment()
-    ast = env.parse(template_path.read_text())
+    ast = env.parse(text)
     return meta.find_undeclared_variables(ast)
 
 
@@ -181,6 +223,35 @@ def template_field_defaults(template_path: Path) -> dict[str, object]:
     return defaults
 
 
+def render_text(template_path: Path, context: dict, *, sandboxed: bool = False) -> str:
+    """Render the template to text (no validation, nothing written).
+
+    ``sandboxed`` renders in jinja2's sandbox, for templates this process does
+    not trust to run code (the report-only agent). Raises ``RuntimeError`` for a
+    missing template field or an unknown ``include``.
+    """
+    jinja2 = _require_jinja2()
+    if sandboxed:
+        import jinja2.sandbox
+
+        env_class = jinja2.sandbox.SandboxedEnvironment
+    else:
+        env_class = jinja2.Environment
+
+    # A file loader so templates can `{% include "power/<type>.yaml" %}`, the same
+    # way labgrid-exporter resolves includes relative to the config file.
+    env = env_class(
+        loader=jinja2.FileSystemLoader(str(template_path.parent)),
+        undefined=jinja2.StrictUndefined,
+    )
+    try:
+        return env.get_template(template_path.name).render(**{"env": _ExporterEnv(), **context})
+    except jinja2.UndefinedError as e:
+        raise RuntimeError(f"template {template_path.name} is missing a required field: {e}") from e
+    except jinja2.TemplateNotFound as e:
+        raise RuntimeError(f"template {template_path.name}: unknown power type ({e.name})") from e
+
+
 def render_and_validate(
     template_path: Path, context: dict, exporter_configs_dir: Path
 ) -> tuple[Path, list[str]]:
@@ -193,20 +264,7 @@ def render_and_validate(
     so they're read back from the actual rendered YAML rather than guessed
     from the template's filename.
     """
-    jinja2 = _require_jinja2()
-
-    # A file loader so templates can `{% include "power/<type>.yaml" %}`, the same
-    # way labgrid-exporter resolves includes relative to the config file.
-    env = jinja2.Environment(
-        loader=jinja2.FileSystemLoader(str(template_path.parent)),
-        undefined=jinja2.StrictUndefined,
-    )
-    try:
-        rendered = env.get_template(template_path.name).render(**{"env": _ExporterEnv(), **context})
-    except jinja2.UndefinedError as e:
-        raise RuntimeError(f"template {template_path.name} is missing a required field: {e}") from e
-    except jinja2.TemplateNotFound as e:
-        raise RuntimeError(f"template {template_path.name}: unknown power type ({e.name})") from e
+    rendered = render_text(template_path, context)
 
     out_dir = Path(tempfile.mkdtemp(prefix="adi-lg-netbox-"))
     out_path = out_dir / template_path.name

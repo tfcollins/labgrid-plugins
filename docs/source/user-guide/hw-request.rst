@@ -176,6 +176,30 @@ Requirements
   actuate the lab (``runner-label``).
 * The coordinator must serve the Plan-1 board catalog (``GET /api/match``).
 
+Checking boot identity
+----------------------
+
+Set ``health_check`` under the board and carrier in
+``coordinator/api/board_catalog.yaml`` to verify the hardware that actually
+booted. ``model_contains`` matches the Linux device-tree model without regard
+to case. ``iio_devices`` lists the exact device names required in IIO sysfs.
+
+.. code-block:: yaml
+
+   boards:
+     ad9084:
+       carriers:
+         vpk180:
+           health_check:
+             boot_source: preloaded-sd
+             model_contains: AD9084-FMCA-EBZ
+             iio_devices: [axi-ad9084-rx-hpc, axi-ad9084-tx-hpc]
+
+``preloaded-sd`` tells the health check to boot the existing SD contents and
+ignore image overrides. The check reports the observed model and kernel and
+fails when the model differs or an expected IIO device is missing. Run details
+in the dashboard retain this information for passed and failed runs.
+
 Uploading results to Prism
 --------------------------
 

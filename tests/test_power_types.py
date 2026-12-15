@@ -335,3 +335,35 @@ def test_fields_are_split_into_device_outlet_and_board_settings(t):
     assert scopes.count("outlet") <= 1
     assert {f.var for f in t.fields if f.scope == "board"} == BOARD_FIELDS.get(t.key, set())
     assert [f.var for f in t.device_fields] == [f.var for f in t.fields if f.scope == "device"]
+
+
+def test_homeassistant_has_an_optional_float_delay():
+    t = power.POWER_TYPES["homeassistant"]
+    delay = next(f for f in t.fields if f.param == "delay")
+    assert (delay.var, delay.kind, delay.default, delay.scope) == (
+        "power_delay",
+        "float",
+        "",
+        "device",
+    )
+
+
+@pytest.mark.parametrize(
+    ("ctx", "want"), [({}, None), ({"power_delay": ""}, None), ({"power_delay": "4"}, 4.0)]
+)
+def test_optional_float_field_is_written_only_when_set(ctx, want):
+    import jinja2
+
+    t = power.POWER_TYPES["homeassistant"]
+    text = (
+        jinja2.Environment(undefined=jinja2.StrictUndefined)
+        .from_string("g:\n" + power.fragment(t))
+        .render(
+            power_outlet="switch.x",
+            env={"HOMEASSISTANT_URL": "u", "HOMEASSISTANT_TOKEN": "t"},
+            **ctx,
+        )
+    )
+    outlet = yaml.safe_load(text)["g"]["HomeAssistantOutlet"]
+    assert outlet.get("delay") == want
+    assert ("delay" in outlet) == (want is not None)

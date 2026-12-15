@@ -2,6 +2,7 @@
 ## boot-strategy: BootSelMap
 ## For carriers whose FPGA is loaded over SelectMAP by a script on the running
 ## Linux (ADSY1100 on SSTF, ...), then the board is power-cycled.
+## KuiperRelease is exported only when kuiper_release is set.
 ## Group naming convention: <CARRIER>_<CHIP>, from the carrier and chip fields.
 ## Comments use "##": labgrid renders this file as Jinja2, where a line starting
 ## with a single "#" is a template statement.
@@ -28,4 +29,13 @@
     cls: RawSerialPort
     port: "{{ serial_port | default('/dev/ttyUSB0') }}"
     speed: 115200
+{%- if kuiper_release | default(none) %}
+  KuiperRelease:
+    cls: KuiperRelease
+    release_version: {{ kuiper_release | default(none) | string | tojson }}
+    cache_path: /tmp/kuiper_cache
+    BOOTBIN_path: {{ kuiper_bootbin | default(none) | tojson }}
+    device_tree_path: {{ kuiper_devicetree | default(none) | tojson }}
+    kernel_path: {{ kuiper_kernel | default(none) | tojson }}
+{%- endif %}
 {% include "power/" ~ (power | default("vesync")) ~ ".yaml" %}

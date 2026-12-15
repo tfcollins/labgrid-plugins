@@ -134,6 +134,8 @@ jobs:
           tests/test_exporter_configs_validate.py \
           tests/test_exporter_templates.py \
           tests/test_power_types.py \
+          tests/test_power_types_export.py \
+          tests/agent \
           tests/test_choices.py \
           tests/test_answers.py \
           tests/test_config_gen.py \

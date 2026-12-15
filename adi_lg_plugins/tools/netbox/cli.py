@@ -13,6 +13,7 @@ for prerequisites.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections import Counter, defaultdict
@@ -74,6 +75,51 @@ _PROGRESS = {"exporter": "exporter running", "netbox": "NetBox device done", "pl
 @click.group(name="netbox")
 def netbox_group():
     """NetBox inventory integration for labgrid lab hardware."""
+
+
+def power_types_export() -> dict:
+    """The power types netbox-dut offers in its add-board wizard (contract ``v`` 1).
+
+    Types with nothing to export (manual) are left out; dynamic ``choices`` are resolved
+    from the installed labgrid into a list of names; ``env`` holds credential variable
+    names only, never values. Each field's ``scope`` is ``device`` (stored in the power
+    device's ``labgrid_power``) or ``outlet`` (the NetBox outlet's name, as
+    ``add-hardware`` records it and ``client.outlet_answer`` reads it back); board-scope
+    fields are left out.
+    """
+    types = []
+    for key in sorted(power_types.POWER_TYPES):
+        power = power_types.POWER_TYPES[key]
+        if power.exporter_cls is None:
+            continue
+        fields = [
+            {
+                "param": f.param,
+                "prompt": f.prompt,
+                "kind": f.kind,
+                "default": f.default,
+                "choices": list(power_types.choices_for(f.choices)) if f.choices else None,
+                "scope": f.scope,
+            }
+            for f in power.fields
+            if f.scope != "board"
+        ]
+        types.append(
+            {
+                "key": power.key,
+                "label": power.label,
+                "fields": fields,
+                "env": [c.env for c in power.credentials],
+            }
+        )
+    return {"v": 1, "types": types}
+
+
+@netbox_group.command("power-types")
+@click.option("--json", "as_json", is_flag=True, help="Print JSON (the only format today).")
+def power_types_cmd(as_json: bool):
+    """Print the power types as JSON, for netbox-dut's data/power_types.json."""
+    click.echo(json.dumps(power_types_export(), indent=2))
 
 
 def _discover_templates(exporter_configs_dir: Path) -> dict[str, Path]:
@@ -1538,8 +1584,13 @@ def _onboard(
         choices=runnable,
     )
 
+    # A template that exports JTAG only for a board with a cable (soc-sdmux) gets that
+    # from the hardware answer above; without one, the JTAG-only fields aren't asked.
+    has_jtag = "jtag" in hardware
     try:
-        template_vars = provision.discover_template_vars(template_path)
+        template_vars = provision.discover_template_vars(
+            template_path, off=() if has_jtag else ("jtag",)
+        )
         defaults = provision.template_field_defaults(template_path)
     except RuntimeError as e:
         raise click.ClickException(str(e)) from e
@@ -1555,6 +1606,10 @@ def _onboard(
         **({"serial_port": serial_link.path} if serial_link else {}),
         **(sdmux_link.settings if sdmux_link else {}),
     }
+    if "jtag" in template_vars:
+        context["jtag"] = "true" if has_jtag else "false"
+    if "use_with_sdmux" in template_vars and "sdmux" in hardware:
+        context["use_with_sdmux"] = "true"  # its boot partition is reached through the mux
     try:
         var_names = sorted(
             template_vars
