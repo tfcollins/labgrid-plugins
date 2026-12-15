@@ -285,7 +285,9 @@ def test_xsdb_bin_derives_from_vivado_path_when_xsdb_path_is_null(driver):
 
 
 def test_xsdb_bin_prefers_explicit_xsdb_path(driver):
-    driver.xilinxvivado = MagicMock(vivado_path="/tools/Xilinx/2025.1/Vivado", xsdb_path="/opt/xsdb")
+    driver.xilinxvivado = MagicMock(
+        vivado_path="/tools/Xilinx/2025.1/Vivado", xsdb_path="/opt/xsdb"
+    )
     assert driver._xsdb_bin() == "/opt/xsdb"
 
 
