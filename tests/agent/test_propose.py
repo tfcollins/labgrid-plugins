@@ -8,6 +8,7 @@ import pytest
 
 from adi_lg_plugins.agent.deployed import DeployedConfig
 from adi_lg_plugins.agent.propose import COMPUTED_TAGS, Proposal, guess_setup, proposals_for
+from adi_lg_plugins.tools.netbox.discover import HostHardware, VivadoInstall
 
 GOLDEN = Path(__file__).parent / "board_spec_v1.json"
 CONFIGS = Path(__file__).resolve().parents[2] / "exporter_configs"
@@ -378,6 +379,31 @@ def test_hand_xsdb_path_proposed_as_template_var(full):
     assert op["before"] == {"template_vars": {"root_target": 2}}
     # idempotent
     assert _fill(run(full, cfg)).fingerprint == prop.fingerprint
+
+
+def test_hand_version_equal_to_scanned_install_is_still_proposed(full):
+    # The render no longer scan-fills vivado_version, so a hand version that matches the
+    # scanned install must reach NetBox as a template var like any other hand-only value.
+    vivado = "/tools/Xilinx/2025.1/Vivado"
+    cfg = _hand(
+        full,
+        {
+            "XilinxVivadoTool": {
+                "cls": "XilinxVivadoTool",
+                "vivado_path": vivado,
+                "version": "2025.1",
+            }
+        },
+    )
+    hw = HostHardware(vivado=(VivadoInstall(vivado, True),))
+    place = {"name": "mini2", "tags": dict(TAGS)}
+    props = proposals_for(
+        "mini2", full, cfg, ["ZCU102_AD9081"], place, SETUPS, "mini2-host", CONFIGS, hw
+    )
+    prop = _fill(props)
+    assert prop is not None
+    (op,) = prop.ops
+    assert op["fields"]["template_vars"]["vivado_version"] == "2025.1"
 
 
 def test_ha_delay_proposed_on_plug(full):
