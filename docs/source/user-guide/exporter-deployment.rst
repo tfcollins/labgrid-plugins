@@ -8,6 +8,10 @@ This page covers the host-side plumbing: the ser2net version caveat,
 the PATH the exporter needs, and how to run and verify it. For the
 contents of the resource YAML itself, see :doc:`exporter-setup`.
 
+For a new exporter on a lab that already has a coordinator, follow
+:doc:`add-an-exporter-and-dut` to run the guided installer from **Deployments →
+Install an exporter**. The steps below cover manual host setup.
+
 Prerequisites
 -------------
 
