@@ -144,11 +144,27 @@ Admins can delete recordings from the list.
 Deployments Page
 ----------------
 
-``/deployments`` (sign-in required) tracks lab nodes - runner or exporter
-hosts - as they are installed. Nothing reports automatically: your OS
-installer and first-boot scripts must post each stage to the coordinator
-(see :ref:`coordinator-deployments` for the endpoint and a ``curl``
-example). The page shows one row per reporting hostname:
+``/deployments`` (sign-in required) tracks setup for runner and exporter hosts.
+Expand **Install an exporter** and copy the command to a terminal on the Linux
+host connected to your device under test. Use your normal account with sudo
+access on a systemd host. The installer prompts for the coordinator and
+exporter addresses and can configure a serial DUT or use an existing exporter
+YAML. On Debian and Ubuntu it can install dependencies and build a compatible
+version of ser2net. On other Linux distributions, install Python 3.10+, Git,
+libiio, and ser2net 4.6.1 or newer for serial consoles before running it.
+
+The installer creates a named systemd service. When it finishes, use the
+dashboard to create a place for the new exporter resource group. See
+:doc:`add-an-exporter-and-dut` for the place and console verification steps.
+Existing resource YAML stays in place so relative template includes still
+work. If a resource needs credentials, provide them in the service's optional
+``/etc/labgrid/<exporter-name>.env`` file.
+
+For progress reporting, enter the deployment token from the coordinator admin
+when prompted. Use HTTPS when possible. The token is used only during setup.
+OS installers and first-boot scripts can also post events directly
+(see :ref:`coordinator-deployments`).
+The page shows one row per reporting hostname:
 
 - **Table**: hostname, attempt number, current stage, a status badge
   (in progress / succeeded / failed), a progress bar, first/last seen, and
@@ -159,7 +175,8 @@ example). The page shows one row per reporting hostname:
 Stages advance ``installer_started`` (5%) → ``storage_configured`` (25%) →
 ``packages_installed`` (50%) → ``install_complete`` (75%) → ``first_boot``
 (80%) → ``setup_started`` (90%) → ``runner_ready`` (100%); a ``failed``
-event marks the node failed. Reinstalling a node starts a new attempt on the
+event marks the node failed. The exporter installer reports ``exporter_ready``
+at 100% after the service is active and its resources appear on the coordinator. Reinstalling a node starts a new attempt on the
 same row. The page refreshes every 10 seconds.
 
 Exporter Detail

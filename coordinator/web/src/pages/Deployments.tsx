@@ -4,8 +4,10 @@ import {
   AlertIcon,
   Badge,
   Box,
+  Button,
   Collapse,
   HStack,
+  Heading,
   IconButton,
   Progress,
   SimpleGrid,
@@ -18,6 +20,7 @@ import {
   Thead,
   Tr,
   VStack,
+  useClipboard,
 } from "@chakra-ui/react";
 import { MdExpandLess, MdExpandMore } from "react-icons/md";
 import type {
@@ -228,10 +231,44 @@ function DeploymentRow({ deployment }: { deployment: DeploymentSummary }) {
   );
 }
 
+function ExporterInstallation() {
+  const origin = window.location.origin;
+  const command = `curl -fsSL '${origin}/api/deployments/install-exporter.sh' | bash -s -- '${origin}'`;
+  const { hasCopied, onCopy } = useClipboard(command);
+
+  return (
+    <Box as="details" mb={4} borderWidth="1px" borderRadius="md" p={4}>
+      <Box as="summary" fontWeight="semibold" cursor="pointer">Install an exporter</Box>
+      <VStack align="stretch" spacing={3} mt={4}>
+        <Text>
+          Run this in a terminal on the Linux host connected to your DUT. You’ll need systemd,
+          sudo access, and network access to this dashboard and the coordinator’s Labgrid port.
+        </Text>
+        <HStack justify="space-between" flexWrap="wrap">
+          <Heading as="h2" size="sm">Install command</Heading>
+          <Button size="sm" variant="outline" onClick={onCopy}>
+            {hasCopied ? "Copied" : "Copy command"}
+          </Button>
+        </HStack>
+        <Box as="pre" bg="surface.subtle" borderWidth="1px" borderRadius="md" p={3} whiteSpace="pre-wrap" overflowWrap="anywhere">
+          <code>{command}</code>
+        </Box>
+        <Text fontSize="sm">
+          The installer asks for the coordinator address and exporter name. It can configure a
+          serial DUT or use an existing resource YAML. It then starts the exporter as a service
+          and checks that its resources appear on the coordinator.
+        </Text>
+        <Text fontSize="sm">
+          Enter the deployment token from your coordinator admin to track progress on this page.
+          You can skip the token and still install the exporter.
+        </Text>
+      </VStack>
+    </Box>
+  );
+}
+
 export default function Deployments() {
   const { data: deployments = [], isLoading, error } = useDeployments();
-
-  if (isLoading) return <Spinner size="xl" color="adi.500" />;
 
   return (
     <Box>
@@ -240,6 +277,9 @@ export default function Deployments() {
         pageKey="/deployments"
         headingText="Node deployments"
       />
+
+      <ExporterInstallation />
+      {isLoading && <Spinner size="xl" color="adi.500" />}
 
       {error && (
         <Alert status="error" mb={4}>
@@ -268,7 +308,7 @@ export default function Deployments() {
             {deployments.map((deployment) => (
               <DeploymentRow key={deployment.hostname} deployment={deployment} />
             ))}
-            {!error && deployments.length === 0 && (
+            {!isLoading && !error && deployments.length === 0 && (
               <Tr>
                 <Td colSpan={10} textAlign="center" color="text.secondary" py={8}>
                   No node deployments have been reported.

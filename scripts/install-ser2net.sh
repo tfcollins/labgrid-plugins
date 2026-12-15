@@ -53,7 +53,8 @@ else
 fi
 
 # Uninstall system-provided apt ser2net if present to avoid conflicts
-if command -v dpkg >/dev/null 2>&1 && dpkg -s ser2net >/dev/null 2>&1; then
+if [[ ${LABGRID_KEEP_SYSTEM_SER2NET:-0} != 1 ]] &&
+    command -v dpkg >/dev/null 2>&1 && dpkg -s ser2net >/dev/null 2>&1; then
     echo "System-provided ser2net package is currently installed via apt."
     echo "Uninstalling it to prevent conflicts..."
     if [ "$(id -u)" -eq 0 ]; then
