@@ -149,12 +149,13 @@ Deployments Page
 ``/deployments`` (sign-in required) tracks setup for runner and exporter hosts.
 Expand **Install an exporter** and copy the command to a terminal on the Linux
 host connected to your device under test. Use your normal account with sudo
-access on a systemd host. The installer prompts for the coordinator and
-exporter addresses and can configure a serial DUT or use an existing exporter
-YAML. On Debian and Ubuntu it can install dependencies and build a compatible
-version of ser2net. On other Linux distributions, install Python 3.10+, Git,
-libiio, and ser2net 4.6.1 or newer for serial consoles before running it.
-
+access on a systemd host. The Bash installer prepares Python, installs
+``adi-lg`` from the coordinator, and runs ``adi-lg setup-exporter``.
+That command prompts for the coordinator and exporter addresses and can
+configure a serial DUT or use existing exporter YAML. On Debian and Ubuntu
+it can build a compatible version of ser2net. On other Linux distributions,
+install Python 3.10+ with venv support, libiio, and ser2net 4.6.1 or newer
+for serial consoles before running the installer.
 The installer creates a named systemd service. When it finishes, use the
 dashboard to create a place for the new exporter resource group. See
 :doc:`add-an-exporter-and-dut` for the place and console verification steps.

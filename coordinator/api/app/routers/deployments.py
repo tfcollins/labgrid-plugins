@@ -222,24 +222,29 @@ async def list_deployments(request: Request, _user: User = Depends(current_user)
     return result
 
 
-def _installer_script(name: str) -> FileResponse:
+def _installer_file(name: str, media_type: str = "text/plain") -> FileResponse:
     # Docker copies these files to /app/scripts. Local development uses the checkout.
     module = Path(__file__).resolve()
     for directory in (module.parents[2], *module.parents[3:5]):
-        script = directory / "scripts" / name
-        if script.is_file():
-            return FileResponse(script, media_type="text/plain")
-    raise HTTPException(status_code=503, detail="exporter installation script is unavailable")
+        path = directory / "scripts" / name
+        if path.is_file():
+            return FileResponse(path, media_type=media_type)
+    raise HTTPException(status_code=503, detail="exporter installation file is unavailable")
 
 
 @router.get("/install-exporter.sh", include_in_schema=False)
 async def install_exporter_script():
-    return _installer_script("install-exporter.sh")
+    return _installer_file("install-exporter.sh")
 
 
 @router.get("/install-ser2net.sh", include_in_schema=False)
 async def install_ser2net_script():
-    return _installer_script("install-ser2net.sh")
+    return _installer_file("install-ser2net.sh")
+
+
+@router.get("/exporter-package.tar.gz", include_in_schema=False)
+async def exporter_package():
+    return _installer_file("exporter-package.tar.gz", "application/gzip")
 
 
 @router.get("/{hostname}", response_model=DeploymentDetail)

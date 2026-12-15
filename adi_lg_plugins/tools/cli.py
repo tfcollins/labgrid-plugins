@@ -17,6 +17,7 @@ from adi_lg_plugins.hw_ci.coordinator import (
 )
 from adi_lg_plugins.tools.cloudsmithdl import download_cloudsmith_boot_file
 from adi_lg_plugins.tools.config_gen import generate_config
+from adi_lg_plugins.tools.exporter_setup import setup_exporter_cmd
 from adi_lg_plugins.tools.health_check_cli import health_check_cmd
 from adi_lg_plugins.tools.netbox.cli import netbox_group
 from adi_lg_plugins.tools.preflight import client_cmd, doctor_cmd, validate_env_cmd
@@ -43,6 +44,7 @@ def cli(debug):
 
 
 cli.add_command(generate_config)
+cli.add_command(setup_exporter_cmd)
 cli.add_command(request_cmd)
 cli.add_command(health_check_cmd)
 cli.add_command(doctor_cmd)
