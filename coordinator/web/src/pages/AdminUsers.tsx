@@ -34,13 +34,16 @@ export default function AdminUsers() {
   const create = useDisclosure();
   const [newName, setNewName] = useState("");
   const [newPw, setNewPw] = useState("");
+  const [newLdap, setNewLdap] = useState(false);
   const [newRole, setNewRole] = useState<"admin" | "user">("user");
   const createM = useMutation({
-    mutationFn: () => authApi.createUser(newName, newPw, newRole),
+    mutationFn: () => newLdap
+      ? authApi.createUser(newName, null, newRole, true)
+      : authApi.createUser(newName, newPw, newRole),
     onSuccess: () => {
       invalidate();
       create.onClose();
-      setNewName(""); setNewPw(""); setNewRole("user");
+      setNewName(""); setNewPw(""); setNewRole("user"); setNewLdap(false);
       toast({ status: "success", title: "User created" });
     },
     onError: (e: unknown) =>
@@ -95,6 +98,7 @@ export default function AdminUsers() {
               <Td>
                 {u.has_password && <Badge mr={1}>local</Badge>}
                 {u.has_oidc && <Badge colorScheme="purple">SSO</Badge>}
+                {u.has_ldap && <Badge colorScheme="blue">LDAP</Badge>}
               </Td>
               <Td>
                 <HStack>
@@ -123,9 +127,21 @@ export default function AdminUsers() {
               <Input id="new-username" value={newName} onChange={(e) => setNewName(e.target.value)} />
             </FormControl>
             <FormControl mb={3}>
-              <FormLabel htmlFor="new-password">Password</FormLabel>
-              <Input id="new-password" type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+              <FormLabel htmlFor="new-authentication">Authentication</FormLabel>
+              <Select
+                id="new-authentication" value={newLdap ? "ldap" : "local"}
+                onChange={(e) => setNewLdap(e.target.value === "ldap")}
+              >
+                <option value="local">Local password</option>
+                <option value="ldap">LDAP</option>
+              </Select>
             </FormControl>
+            {!newLdap && (
+              <FormControl mb={3}>
+                <FormLabel htmlFor="new-password">Password</FormLabel>
+                <Input id="new-password" type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} />
+              </FormControl>
+            )}
             <FormControl>
               <FormLabel>Role</FormLabel>
               <Select value={newRole} onChange={(e) => setNewRole(e.target.value as "admin" | "user")}>

@@ -18,6 +18,7 @@ class UserOut(BaseModel):
     disabled: bool
     has_password: bool
     has_oidc: bool
+    has_ldap: bool
 
 
 def _to_out(u: User) -> UserOut:
@@ -28,6 +29,7 @@ def _to_out(u: User) -> UserOut:
         disabled=u.disabled_at is not None,
         has_password=u.password_hash is not None,
         has_oidc=u.oidc_subject is not None,
+        has_ldap=u.ldap,
     )
 
 
@@ -35,6 +37,7 @@ class CreateUserRequest(BaseModel):
     username: str
     password: str | None = None
     role: str
+    ldap: bool = False
 
 
 class SetPasswordRequest(BaseModel):
@@ -65,6 +68,7 @@ async def create_user(
             username=body.username,
             password=body.password,
             role=body.role,
+            ldap=body.ldap,
         )
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
@@ -87,7 +91,10 @@ async def set_password(
     request: Request,
     _admin: User = Depends(require_admin),
 ):
-    await _store(request).set_password(user_id, body.password)
+    try:
+        await _store(request).set_password(user_id, body.password)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.put("/{user_id}/role", status_code=204)

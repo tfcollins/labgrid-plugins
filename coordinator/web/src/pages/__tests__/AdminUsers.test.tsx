@@ -62,3 +62,17 @@ describe("AdminUsers", () => {
     await waitFor(() => expect(authApi.deleteUser).toHaveBeenCalledWith(2));
   });
 });
+
+it("enrolls an LDAP user without collecting a password", async () => {
+  const { authApi } = await import("../../api/auth");
+  render(wrap(<AdminUsers />));
+  await screen.findByText("alice");
+  fireEvent.click(screen.getByRole("button", { name: /add user/i }));
+  fireEvent.change(screen.getByLabelText("Username"), { target: { value: "directory-user" } });
+  fireEvent.change(screen.getByLabelText("Authentication"), { target: { value: "ldap" } });
+  expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^create$/i }));
+  await waitFor(() => {
+    expect(authApi.createUser).toHaveBeenCalledWith("directory-user", null, "user", true);
+  });
+});

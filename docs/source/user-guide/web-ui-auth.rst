@@ -3,7 +3,7 @@ Authentication & User Management
 
 The web UI and its API guard everything except a set of read-only pages
 behind a session cookie. Accounts are either **local** (username +
-password, stored in the API's SQLite database) or **SSO** (provisioned via
+password, stored in the API's SQLite database), **LDAP** (directory credentials), or **SSO** (provisioned via
 an OIDC provider). This page covers first-time setup, day-to-day sign-in,
 roles, and managing users.
 
@@ -72,8 +72,8 @@ start over.
 Signing in
 ----------
 
-Go to ``/login`` on the web dashboard. Local accounts sign in with
-username and password. If OIDC is configured (see below), a "Continue with
+Go to ``/login`` on the web dashboard. Local and LDAP accounts use the same
+username and password form. If OIDC is configured (see below), a "Continue with
 SSO" button is also shown.
 
 A successful login sets an ``httponly`` session cookie (name and lifetime
@@ -87,15 +87,48 @@ Managing users
 
 Admins manage accounts from **Admin -> Users** (``/admin/users``):
 
-- **Add user**: create a local account with a username, password, and role
+- **Add user**: create a local or LDAP account and assign its role
 - **Role**: promote/demote between ``user`` and ``admin`` via an inline selector
 - **Enable/disable**: disabling blocks login without deleting the account
 - **Reset password**: set a new password for a local account
 - **Delete**: remove the account
-- Each row shows whether the account authenticates locally, via SSO, or both
+- The Auth column shows which sign-in method each account uses
 
 These actions map directly to the ``/api/users`` endpoints listed in
 :doc:`coordinator`.
+
+LDAP sign-in
+------------
+
+Set these variables on the coordinator API service and recreate the service.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Variable
+     - Purpose
+   * - ``LG_LDAP_URL``
+     - Directory address such as ``ldaps://ldap.example.org:636``.
+       An ``ldap://`` address requires StartTLS. Leaving this unset disables LDAP.
+   * - ``LG_LDAP_BASE_DN``
+     - Search base for users, for example ``ou=People,dc=example,dc=org``.
+   * - ``LG_LDAP_USER_ATTRIBUTE``
+     - Login attribute. Defaults to ``uid``. For Active Directory, use
+       ``sAMAccountName`` or ``userPrincipalName`` as appropriate.
+   * - ``LG_LDAP_BIND_DN`` and ``LG_LDAP_BIND_PASSWORD``
+     - Optional read-only search account credentials. Set both if the
+       directory disallows anonymous search.
+   * - ``LG_LDAP_CA_BUNDLE``
+     - Optional PEM CA bundle path inside the API container. Mount the file
+       read-only for a private directory CA. Otherwise the system trust store
+       is used.
+
+In **Admin → Users → Add user**, select **LDAP**, enter the value of the
+configured directory login attribute as the username, and assign a role.
+The user then signs in with that username and their directory password.
+Labgrid manages the account's local role and disabled status. Existing
+sessions expire on the configured Labgrid schedule. Disable an account in
+Labgrid to block access immediately.
 
 Single sign-on (OIDC)
 ----------------------

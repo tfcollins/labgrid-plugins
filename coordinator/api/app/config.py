@@ -1,3 +1,4 @@
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 
 
@@ -16,6 +17,12 @@ class Settings(BaseSettings):
     oidc_client_id: str | None = None
     oidc_client_secret: str | None = None
     oidc_auto_provision: bool = False
+    ldap_url: str | None = None
+    ldap_base_dn: str | None = None
+    ldap_user_attribute: str = "uid"
+    ldap_bind_dn: str | None = None
+    ldap_bind_password: SecretStr | None = None
+    ldap_ca_bundle: str | None = None
 
     recordings_dir: str = "/data/recordings"
     recording_retention_days: int = 30

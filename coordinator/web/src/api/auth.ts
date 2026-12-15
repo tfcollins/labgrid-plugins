@@ -26,6 +26,7 @@ export interface ManagedUser {
   disabled: boolean;
   has_password: boolean;
   has_oidc: boolean;
+  has_ldap?: boolean;
 }
 
 export const authApi = {
@@ -44,10 +45,10 @@ export const authApi = {
   oidcLoginUrl: () => `${API_BASE}/auth/oidc/login`,
 
   listUsers: () => request<ManagedUser[]>("/users"),
-  createUser: (username: string, password: string | null, role: "admin" | "user") =>
+  createUser: (username: string, password: string | null, role: "admin" | "user", ldap = false) =>
     request<ManagedUser>("/users", {
       method: "POST",
-      body: JSON.stringify({ username, password, role }),
+      body: JSON.stringify({ username, password, role, ldap }),
     }),
   deleteUser: (id: number) =>
     request<void>(`/users/${id}`, { method: "DELETE" }),

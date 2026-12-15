@@ -278,3 +278,52 @@ def test_oidc_callback_auto_provisions_when_enabled(authed_app, monkeypatch):
     user = loop.run_until_complete(store.get_user_by_oidc_subject("subA"))
     assert user is not None
     assert user.role == "user"
+
+
+def test_ldap_sign_in_keeps_local_role_and_creates_session(authed_app, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.routers import auth
+
+    client, store, loop = authed_app
+    loop.run_until_complete(
+        store.create_user(username="alice", password=None, role="user", ldap=True)
+    )
+    monkeypatch.setattr(settings, "ldap_url", "ldaps://directory.example.org")
+    verify = Mock(return_value=True)
+    monkeypatch.setattr(auth, "verify_ldap_password", verify)
+
+    response = client.post(
+        "/api/auth/login", json={"username": "alice", "password": "ldap-password"}
+    )
+    assert response.status_code == 200
+    assert client.get("/api/auth/me").json() == {"username": "alice", "role": "user"}
+    verify.assert_called_once_with(settings, "alice", "ldap-password")
+
+
+@pytest.mark.parametrize("account", ["local", "oidc", "disabled", "unlinked"])
+def test_ldap_never_accepts_credentials_for_other_accounts(authed_app, monkeypatch, account):
+    from unittest.mock import Mock
+
+    from app.routers import auth
+
+    client, store, loop = authed_app
+    user = loop.run_until_complete(
+        store.create_user(
+            username="alice",
+            password="local-password" if account == "local" else None,
+            role="admin",
+            oidc_subject="alice-subject" if account == "oidc" else None,
+            ldap=account == "disabled",
+        )
+    )
+    if account == "disabled":
+        loop.run_until_complete(store.set_disabled(user.id, True))
+    monkeypatch.setattr(settings, "ldap_url", "ldaps://directory.example.org")
+    verify = Mock(return_value=True)
+    monkeypatch.setattr(auth, "verify_ldap_password", verify)
+    response = client.post(
+        "/api/auth/login", json={"username": "alice", "password": "ldap-password"}
+    )
+    assert response.status_code == 401
+    verify.assert_not_called()

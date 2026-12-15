@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL CHECK (role IN ('admin','user')),
     oidc_subject TEXT UNIQUE,
     created_at REAL NOT NULL,
-    disabled_at REAL
+    disabled_at REAL,
+    ldap INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
 
@@ -101,6 +102,10 @@ class Recorder:
     async def start(self):
         async with self._get_db() as db:
             await db.executescript(SCHEMA_SQL)
+            async with db.execute("PRAGMA table_info(users)") as cursor:
+                columns = {row["name"] for row in await cursor.fetchall()}
+            if "ldap" not in columns:
+                await db.execute("ALTER TABLE users ADD COLUMN ldap INTEGER NOT NULL DEFAULT 0")
             await db.commit()
         self._consumer_task = asyncio.create_task(self._consume())
         logger.info("Recorder started with database at %s", self.db_path)

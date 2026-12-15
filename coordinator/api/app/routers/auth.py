@@ -1,10 +1,12 @@
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 from ..auth.dependencies import current_user
+from ..auth.ldap import LDAPUnavailable, verify_ldap_password
 from ..auth.oidc import OIDCClient, OIDCDisabled
 from ..auth.passwords import verify_password
 from ..auth.store import AuthStore, User
@@ -47,9 +49,20 @@ def _set_cookie(response: Response, sid: str) -> None:
 async def login(body: LoginRequest, request: Request, response: Response):
     store = _store(request)
     user = await store.get_user_by_username(body.username)
-    if user is None or user.disabled_at is not None or user.password_hash is None:
+    if user is None or user.disabled_at is not None:
         raise HTTPException(status_code=401, detail="invalid credentials")
-    if not verify_password(body.password, user.password_hash):
+    if user.ldap and settings.ldap_url and body.password:
+        try:
+            valid = await run_in_threadpool(
+                verify_ldap_password, settings, user.username, body.password
+            )
+        except LDAPUnavailable:
+            raise HTTPException(status_code=503, detail="LDAP sign-in is unavailable") from None
+    else:
+        valid = user.password_hash is not None and verify_password(
+            body.password, user.password_hash
+        )
+    if not valid:
         raise HTTPException(status_code=401, detail="invalid credentials")
     sid = await store.create_session(user.id, ttl_seconds=settings.session_ttl_hours * 3600)
     _set_cookie(response, sid)
