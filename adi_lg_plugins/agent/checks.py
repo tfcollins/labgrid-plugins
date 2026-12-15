@@ -112,7 +112,10 @@ def _key(params: dict) -> str:
 def _compare_class(cls: str, want: list[dict], have: list[dict]) -> Item:
     # Secret values are redacted on at least one side; leave those keys out of the comparison.
     skip = {k for p in want + have for k, v in p.items() if v == REDACTED}
-    # An unset optional renders as null; a hand config omits it. Neither is a difference.
+    # A null is treated as an absent key: every key a template can render as null defaults to
+    # None in its resource, so a hand file omitting it means the same. Known exceptions
+    # (KuiperRelease/CloudsmithRelease cache_path, Kasa username/password default non-None)
+    # are never rendered null; a hand file writing them as an explicit null is not supported.
     want = [{k: v for k, v in p.items() if k not in skip and v is not None} for p in want]
     have = [{k: v for k, v in p.items() if k not in skip and v is not None} for p in have]
     if not have:

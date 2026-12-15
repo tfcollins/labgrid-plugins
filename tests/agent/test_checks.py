@@ -7,7 +7,13 @@ import pytest
 from adi_lg_plugins.agent import checks
 from adi_lg_plugins.agent.deployed import DeployedConfig
 from adi_lg_plugins.agent.render import expected_tags, render_spec
-from adi_lg_plugins.tools.netbox.discover import HostHardware, JTAGCable, SDMux, SerialAdapter
+from adi_lg_plugins.tools.netbox.discover import (
+    HostHardware,
+    JTAGCable,
+    SDMux,
+    SerialAdapter,
+    VivadoInstall,
+)
 
 GOLDEN = Path(__file__).parent / "board_spec_v1.json"
 CONFIGS = Path(__file__).resolve().parents[2] / "exporter_configs"
@@ -116,6 +122,45 @@ def test_unset_rendered_key_matches_a_hand_config_without_it(spec, rendered, pla
     deployed = DeployedConfig("p", "mini2", {"g": dep})
     out = checks.check_records(spec, rendered, deployed, ["g"], place, CATALOG)
     assert _status(out, "config") == ["pass"]
+
+
+@pytest.mark.parametrize(
+    ("hand", "want"), [("/x", None), (None, "/x")], ids=["hand-set", "render-set"]
+)
+def test_one_sided_optional_key_is_drift(spec, rendered, place, hand, want):
+    rendered["ZCU102_AD9081"]["RawSerialPort"]["xsdb_path"] = want
+    dep = copy.deepcopy(rendered["ZCU102_AD9081"])
+    dep["RawSerialPort"]["xsdb_path"] = hand
+    deployed = DeployedConfig("p", "mini2", {"g": dep})
+    out = checks.check_records(spec, rendered, deployed, ["g"], place, CATALOG)
+    (item,) = _items(out, "config", "RawSerialPort")
+    assert item.status == "drift" and "xsdb_path" in item.message
+
+
+def test_nuc_hand_config_has_no_config_drift(spec, place):
+    # nuc: VCU118 + DAQ3, fabric-jtag; hand config sets only vivado_path and the cable serial.
+    serial, vivado = "210308A3BB8D", "/tools/Xilinx/2025.1/Vivado"
+    spec["setup"]["template"] = "fabric-jtag"
+    spec["template_vars"] = {
+        "kernel_path": "/srv/simpleImage.strip",
+        "bitstream_path": "/srv/system_top.bit",
+        "root_target": 1,
+        "microblaze_target": 2,
+    }
+    spec["connections"]["jtag"] = {"dut_port": "JTAG", "device": "d", "serial_path": serial}
+    hw = HostHardware(vivado=(VivadoInstall(vivado, True),))
+    rendered = render_spec(spec, hw, CONFIGS)
+    (group,) = rendered
+    hand = {
+        name: {k: v for k, v in params.items() if v is not None}
+        for name, params in rendered[group].items()
+    }
+    assert hand["XilinxVivadoTool"] == {"cls": "XilinxVivadoTool", "vivado_path": vivado}
+    assert hand["XilinxDeviceJTAG"]["serial"] == serial
+    deployed = DeployedConfig("p", "mini2", {group: hand})
+    out = checks.check_records(spec, rendered, deployed, [group], place, CATALOG)
+    config = _items(out, "config")
+    assert config and {i.status for i in config} == {"pass"}, config
 
 
 def test_redacted_keys_are_ignored(spec, rendered, place):
@@ -227,6 +272,14 @@ def test_check_hardware_jtag_cable_serial_absent_is_unknown(spec):
     out = checks.check_hardware(spec, _hw(spec, jtag=False), RES, "mini2", ["g"])
     assert _status(out, "jtag", "JTAG") == ["unknown"]
     assert out.status != "drift"
+
+
+def test_check_hardware_jtag_dev_path_on_host_passes(spec):
+    link = spec["connections"]["uart"]["serial_path"]
+    assert "/" in link
+    spec["connections"]["jtag"] = {"dut_port": "JTAG", "device": "d", "serial_path": link}
+    out = checks.check_hardware(spec, _hw(spec), RES, "mini2", ["g"])
+    assert _status(out, "jtag", "JTAG") == ["pass"]
 
 
 def test_check_hardware_jtag_missing_serial_path_still_fails(spec):
