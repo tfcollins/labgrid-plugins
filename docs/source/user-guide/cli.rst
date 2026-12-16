@@ -25,6 +25,30 @@ All commands support the following global option:
 Commands
 --------
 
+Driving the CLI from an AI agent
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``adi-lg schema`` to discover commands as JSON. Pass a command path, such as
+``adi-lg schema request`` or ``adi-lg schema netbox add-hardware``, to inspect
+just that command. The response contains ``schema_version``, ``path``, and Click
+metadata under ``command``, including option aliases, required parameters,
+defaults, and choices. Schema discovery does not run the selected command.
+
+.. code-block:: bash
+
+    adi-lg doctor --json
+    adi-lg validate-env ./labgrid.yaml --json
+    adi-lg list-hardware --part adrv9002 --available-only --json
+    adi-lg request --part adrv9002 --wait 0 -- python -m pytest test/ -k adrv9002
+
+Run these as argument lists and capture stdout, stderr, and the exit status
+separately. The first three commands provide JSON for inspection. Hardware
+availability is a snapshot, so use the result of ``request`` to determine
+whether the board was acquired. A request keeps the lease until the child
+exits, returns the child's exit status, and releases the board. The arguments
+after ``--`` go directly to the child executable. Setup wizards such as
+``setup-exporter`` still require an interactive terminal.
+
 setup-exporter
 ~~~~~~~~~~~~~~
 

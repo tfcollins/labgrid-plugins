@@ -1,8 +1,10 @@
 import glob
+import json
 import logging
 import os
 import shutil
 import time
+from contextlib import ExitStack
 
 import click
 from labgrid import Environment
@@ -54,6 +56,25 @@ cli.add_command(setup_runner_cmd, name="setup-runner")
 cli.add_command(setup_runner_cmd, name="runner-setup")
 cli.add_command(netbox_group)
 cli.add_command(agent_group)
+
+
+@cli.command("schema")
+@click.argument("command_path", nargs=-1)
+@click.pass_context
+def command_schema(ctx: click.Context, command_path: tuple[str, ...]) -> None:
+    """Describe CLI commands and parameters as versioned JSON without running them."""
+    current = ctx.find_root()
+    path = ["adi-lg"]
+    with ExitStack() as scopes:
+        for name in command_path:
+            group = current.command
+            command = group.get_command(current, name) if isinstance(group, click.Group) else None
+            if command is None or command.hidden:
+                raise click.UsageError(f"Unknown command: {' '.join([*path, name])}")
+            path.append(name)
+            current = scopes.enter_context(click.Context(command, info_name=name, parent=current))
+        info = current.command.to_info_dict(current)
+    click.echo(json.dumps({"schema_version": 1, "path": path, "command": info}))
 
 
 @cli.command()
@@ -774,13 +795,15 @@ def list_hardware(coord, carrier, part, available_only, force_cli, json_output):
         coord_resolved = resolve_coordinator(coord)
         warn_if_rest_port(coord_resolved)
     except (RuntimeError, ValueError) as e:
-        console.print(f"[bold red]Error:[/bold red] {e}")
+        if not json_output:
+            console.print(f"[bold red]Error:[/bold red] {e}")
         raise click.ClickException(str(e)) from e
 
     try:
         places, skipped = list_live_places(coord_resolved, force_cli=force_cli)
     except Exception as e:
-        console.print(f"[bold red]Error querying coordinator {coord_resolved}:[/bold red] {e}")
+        if not json_output:
+            console.print(f"[bold red]Error querying coordinator {coord_resolved}:[/bold red] {e}")
         raise click.ClickException(f"Failed to list hardware: {e}") from e
 
     # Filter places
@@ -794,11 +817,6 @@ def list_hardware(coord, carrier, part, available_only, force_cli, json_output):
             continue
         filtered_places.append(p)
 
-    if json_output:
-        serialized = [asdict(p) for p in filtered_places]
-        console.print_json(data=serialized)
-        return
-
     if skipped:
         from rich.console import Console as RichConsole
 
@@ -808,6 +826,10 @@ def list_hardware(coord, carrier, part, available_only, force_cli, json_output):
         )
         for name, reason in skipped:
             console_err.print(f"  - {name}: {reason}")
+
+    if json_output:
+        click.echo(json.dumps([asdict(p) for p in filtered_places], indent=2))
+        return
 
     if not filtered_places:
         console.print("No matching places found on the coordinator.")
