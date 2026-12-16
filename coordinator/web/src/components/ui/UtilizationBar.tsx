@@ -6,10 +6,14 @@ export default function UtilizationBar({
   free,
   acquired,
   offline,
+  acquiredLabel = "acquired",
+  offlineLabel = "offline",
 }: {
   free: number;
   acquired: number;
   offline: number;
+  acquiredLabel?: string;
+  offlineLabel?: string;
 }) {
   const total = free + acquired + offline;
   const segs = [
@@ -20,7 +24,7 @@ export default function UtilizationBar({
   return (
     <Flex
       role="img"
-      aria-label={`${total} places: ${free} free, ${acquired} acquired, ${offline} offline`}
+      aria-label={`${total} places: ${free} free, ${acquired} ${acquiredLabel}, ${offline} ${offlineLabel}`}
       h="6px"
       borderRadius="full"
       overflow="hidden"
