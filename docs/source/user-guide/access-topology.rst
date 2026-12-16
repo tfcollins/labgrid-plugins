@@ -261,6 +261,10 @@ branches are called out explicitly.
      - JTAG is explicitly exporter-capable; serial and suitable power can use exporter paths.
      - No DUT LAN path is required for JTAG/recovery/production boot and serial verification.
      - Runs through an exporter when the client can SSH to it. Xilinx tools and hw_server/JTAG are exporter-side; caller payloads are staged automatically.
+   * - ``BootVersalJTAG``
+     - JTAG, serial and suitable power can use exporter paths; ``xsdb`` can also run on the client against the exporter's ``hw_server`` (``agent_url``).
+     - No DUT LAN path is required: the boot mode is set over JTAG and the console is serial.
+     - Runs through an exporter when the client can SSH to it, or on the client with ``agent_url``. ``xsdb`` must be a release that knows the Versal part.
 
 Common deployment decisions
 ---------------------------
