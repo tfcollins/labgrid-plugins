@@ -23,6 +23,7 @@ and ``shell`` (ADIShellDriver on the board's console).
 """
 
 import enum
+import os
 import time
 
 import attr
@@ -68,12 +69,27 @@ class BootVersalJTAG(Strategy):
         jtag_timeout: Seconds to wait for the Versal on the JTAG chain.
         power_off_settle_s: Pause after switching power off.
         power_on_settle_s: Pause after switching power on.
+        local_boot_bin: BOOT.BIN to install (env ``LG_SM_BITSTREAM``). With the other
+            ``local_*`` files, enables staging: the board boots its current image, the
+            files are copied into ``boot_partition`` over SSH (written as ``*.new``, then
+            renamed), and JTAG resets the board into the new files. Needs the ``ssh``
+            binding; an image that cannot boot cannot be staged (JTAG recovery mode only
+            parks the board).
+        local_kernel: Kernel ``Image`` to install (env ``LG_SM_KERNEL``).
+        local_device_tree: Device tree to install as ``remote_device_tree``
+            (env ``LG_SM_DT``).
+        boot_partition: Directory of the SD card's boot partition on the board.
+        remote_boot_bin: File name written for ``local_boot_bin``.
+        remote_kernel: File name written for ``local_kernel``.
+        remote_device_tree: File name written for ``local_device_tree``.
+        stage_timeout: Seconds allowed per SSH command or transfer.
     """
 
     bindings = {
         "power": "PowerProtocol",
         "jtag": "XilinxJTAGDriver",
         "shell": "ADIShellDriver",
+        "ssh": {"SSHDriver", None},
     }
 
     status = attr.ib(default=Status.unknown)
@@ -85,6 +101,31 @@ class BootVersalJTAG(Strategy):
     jtag_timeout = attr.ib(default=90)
     power_off_settle_s = attr.ib(default=5)
     power_on_settle_s = attr.ib(default=8)
+    local_boot_bin = attr.ib(default=None)
+    local_kernel = attr.ib(default=None)
+    local_device_tree = attr.ib(default=None)
+    boot_partition = attr.ib(default="/boot")
+    remote_boot_bin = attr.ib(default="BOOT.BIN")
+    remote_kernel = attr.ib(default="Image")
+    remote_device_tree = attr.ib(default="system.dtb")
+    stage_timeout = attr.ib(default=180)
+    _staged = attr.ib(default=False, init=False)
+
+    def __attrs_post_init__(self):
+        super().__attrs_post_init__()
+        self.local_boot_bin = os.environ.get("LG_SM_BITSTREAM") or self.local_boot_bin
+        self.local_kernel = os.environ.get("LG_SM_KERNEL") or self.local_kernel
+        self.local_device_tree = os.environ.get("LG_SM_DT") or self.local_device_tree
+        self.stage_timeout = int(os.environ.get("LG_SM_STAGE_TIMEOUT") or self.stage_timeout)
+
+    def _stage_files(self):
+        """(local path, remote name) pairs for the files to install."""
+        pairs = [
+            (self.local_boot_bin, self.remote_boot_bin),
+            (self.local_kernel, self.remote_kernel),
+            (self.local_device_tree, self.remote_device_tree),
+        ]
+        return [(local, name) for local, name in pairs if local]
 
     def _power_cycle(self):
         self.target.activate(self.power)
@@ -113,6 +154,34 @@ class BootVersalJTAG(Strategy):
             self._close_console()
             return False
         return True
+
+    def _stage_boot_files(self):
+        """Copy the boot files into the boot partition of the running board."""
+        if self.ssh is None:
+            raise StrategyError("staging boot files needs an SSHDriver ('ssh' binding)")
+        files = self._stage_files()
+        for local, _ in files:
+            if not os.path.isfile(local):
+                raise StrategyError(f"Local boot file {local} does not exist")
+        self.target.activate(self.ssh)
+        for local, name in files:
+            final = f"{self.boot_partition.rstrip('/')}/{name}"
+            self.logger.info(f"Installing {local} as {final}")
+            # A new name first, so an interrupted copy never leaves a truncated BOOT.BIN.
+            self.ssh.put(local, final + ".new")
+            self.ssh.run_check(f"mv -f '{final}.new' '{final}'", timeout=self.stage_timeout)
+        self.ssh.run_check("sync", timeout=self.stage_timeout)
+
+    def _boot_and_stage(self):
+        """Boot, install any staged files, and reboot into them; True when Linux is up."""
+        if not self._boot_once():
+            return False
+        if self._staged or not self._stage_files():
+            return True
+        self._stage_boot_files()
+        self._staged = True
+        self._close_console()
+        return self._boot_once()
 
     def _enter_recovery(self):
         self.logger.warning("Parking the board in JTAG boot mode for recovery")
@@ -159,7 +228,7 @@ class BootVersalJTAG(Strategy):
             for attempt in range(1, attempts + 1):
                 if self.status != Status.jtag_ready:
                     self.transition(Status.jtag_ready)
-                if self._boot_once():
+                if self._boot_and_stage():
                     self.logger.info(f"Linux reached on attempt {attempt}/{attempts}")
                     break
                 self.status = Status.unknown

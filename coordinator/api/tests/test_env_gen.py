@@ -410,3 +410,26 @@ def test_selmap_missing_resource_fails_closed(missing):
     ]
     with pytest.raises(ValueError, match="BootSelMap"):
         generate_env_yaml(place, resources, "boot")
+
+
+def test_bootversaljtag_env_has_jtag_ssh_and_strategy():
+    place = _place()
+    place.tags = {"boot-strategy": "BootVersalJTAG"}
+    resources = [
+        _res("NetworkSerialPort"),
+        _res("NetworkService"),
+        _res("XilinxDeviceJTAG"),
+        _res("HomeAssistantOutlet"),
+    ]
+    target = yaml.safe_load(generate_env_yaml(place, resources, "boot"))["targets"]["main"]
+    drivers = target["drivers"]
+    assert {
+        "SerialDriver",
+        "ADIShellDriver",
+        "SSHDriver",
+        "XilinxJTAGDriver",
+        "HomeAssistantPowerDriver",
+        "BootVersalJTAG",
+    } <= drivers.keys()
+    assert drivers["BootVersalJTAG"]["reached_linux_marker"] == "login:"
+    assert drivers["ADIShellDriver"]["login_prompt"] == "login: "

@@ -106,6 +106,12 @@ SHELL_DEFAULTS: dict[str, dict[str, str]] = {
         "username": "root",
         "password": "analog",
     },
+    "BootVersalJTAG": {
+        "prompt": "root@.*",
+        "login_prompt": "login: ",
+        "username": "root",
+        "password": "analog",
+    },
     "BootNoOSJTAG": {
         # no-os bare-metal firmware: no login prompt, no shell — the console
         # is only read for the validation banner. login is bypassed.
@@ -124,6 +130,7 @@ SHELL_DEFAULTS: dict[str, dict[str, str]] = {
 
 STRATEGY_CONFIGS: dict[str, dict[str, Any]] = {
     "BootSelMap": {"reached_linux_marker": "analog", "ethernet_interface": "eth0"},
+    "BootVersalJTAG": {"reached_linux_marker": "login:"},
     "BootFPGASoC": {
         "reached_linux_marker": "analog",
         "wait_for_linux_prompt_timeout": 180,
@@ -216,6 +223,7 @@ _KNOWN_STRATEGIES = frozenset(
         "BootNoOSJTAG",
         "BootVPK180",
         "BootSelMap",
+        "BootVersalJTAG",
     }
 )
 
