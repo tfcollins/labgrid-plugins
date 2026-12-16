@@ -141,3 +141,19 @@ def test_get_boot_mode_decodes_fields():
         "use_alt": True,
         "alt_mode": 3,
     }
+
+
+def test_register_reads_are_printed_in_hex_not_xsdb_decimal():
+    # "mrd -value" prints decimal; parsing "256" as hex once reported 0x256 for 0x100.
+    d = _driver(stdout="READBACK=0x00000100\n")
+    d.set_versal_boot_mode.__wrapped__(d, "jtag")
+    assert "format 0x%08X" in d._run_xsdb.call_args.args[0]
+    d = _driver(stdout="BOOTMODE=0x00000100\n")
+    assert d.get_versal_boot_mode.__wrapped__(d)["alt_mode"] == 0
+    assert "format 0x%08X" in d._run_xsdb.call_args.args[0]
+
+
+def test_decimal_register_output_is_rejected_not_misread():
+    d = _driver(stdout="READBACK=256\n")
+    with pytest.raises(ExecutionError):
+        d.set_versal_boot_mode.__wrapped__(d, "jtag")

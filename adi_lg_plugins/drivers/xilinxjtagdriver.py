@@ -1329,11 +1329,11 @@ class XilinxJTAGDriver(RemoteExecMixin, Driver, BootstrapProtocol):
         """
         tcl = (
             self._versal_select(jtag_url)
-            + f'puts "BOOTMODE=[mrd -force -value 0x{self.VERSAL_BOOT_MODE_USER:08X}]"\n'
+            + f'puts "BOOTMODE=[format 0x%08X [lindex [mrd -force -value 0x{self.VERSAL_BOOT_MODE_USER:08X}] 0]]"\n'
             + "disconnect\n"
         )
         stdout, stderr, returncode = self._run_xsdb(tcl, timeout=120)
-        match = re.search(r"BOOTMODE=(?:0x)?([0-9A-Fa-f]+)", stdout)
+        match = re.search(r"BOOTMODE=0x([0-9A-Fa-f]+)", stdout)
         if returncode != 0 or not match:
             raise ExecutionError(f"reading Versal boot mode failed: {stderr or stdout}")
         raw = int(match.group(1), 16)
@@ -1372,13 +1372,13 @@ class XilinxJTAGDriver(RemoteExecMixin, Driver, BootstrapProtocol):
         tcl = (
             self._versal_select(jtag_url)
             + f"mwr -force 0x{self.VERSAL_BOOT_MODE_USER:08X} 0x{value:08X}\n"
-            + f'puts "READBACK=[mrd -force -value 0x{self.VERSAL_BOOT_MODE_USER:08X}]"\n'
+            + f'puts "READBACK=[format 0x%08X [lindex [mrd -force -value 0x{self.VERSAL_BOOT_MODE_USER:08X}] 0]]"\n'
         )
         if reset:
             tcl += "rst -system\nafter 500\n"
         tcl += "disconnect\n"
         stdout, stderr, returncode = self._run_xsdb(tcl, timeout=180)
-        match = re.search(r"READBACK=(?:0x)?([0-9A-Fa-f]+)", stdout)
+        match = re.search(r"READBACK=0x([0-9A-Fa-f]+)", stdout)
         if returncode != 0 or not match:
             raise ExecutionError(f"setting Versal boot mode failed: {stderr or stdout}")
         readback = int(match.group(1), 16)
