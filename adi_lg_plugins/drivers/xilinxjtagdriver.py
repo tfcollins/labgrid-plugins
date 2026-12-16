@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 
 import attr
 from labgrid.driver.common import Driver
@@ -1285,3 +1286,136 @@ class XilinxJTAGDriver(RemoteExecMixin, Driver, BootstrapProtocol):
                 raise ValueError(f"BOOT_MODE_USER word {bootmode!r} must be (mode << 12) | 0x100")
             mode = (mode >> 12) & 0xF
         return self.set_zynqmp_boot_mode(mode, reset=True, jtag_url=jtag_url)
+
+    # ---- Versal boot-mode control ---------------------------------------------------
+    #
+    # CRP.BOOT_MODE_USER (0xF1260200): boot_mode[3:0] read-only (the mode in effect),
+    # use_alt[8] (1 = ignore the mode pins), alt_boot_mode[15:12] (the software request).
+    # Field layout per AMD's Zynq UltraScale+ UG1087 and the Versal NET U-Boot header;
+    # confirmed on a VE2202 by read-back (a write of 0x3103 reads back as 0x3103 while
+    # boot_mode[3:0] keeps reporting the pin mode).
+
+    VERSAL_BOOT_MODE_USER = 0xF1260200
+    VERSAL_USE_ALT = 1 << 8
+    VERSAL_ALT_SHIFT = 12
+    VERSAL_BOOT_MODES = {"jtag": 0x0, "sd0": 0x3}
+
+    @classmethod
+    def versal_boot_mode_value(cls, mode) -> int:
+        """Return the 4-bit boot-mode code for ``mode`` (``"jtag"``, ``"sd0"`` or 0-15)."""
+        if isinstance(mode, str):
+            try:
+                return cls.VERSAL_BOOT_MODES[mode.lower()]
+            except KeyError:
+                raise ValueError(
+                    f"unknown Versal boot mode {mode!r}; use one of "
+                    f"{sorted(cls.VERSAL_BOOT_MODES)} or an integer 0-15"
+                ) from None
+        if isinstance(mode, int) and 0 <= mode <= 0xF:
+            return mode
+        raise ValueError(f"invalid Versal boot mode {mode!r}")
+
+    @staticmethod
+    def _versal_select(jtag_url: str) -> str:
+        return f'connect -url {jtag_url}\ntargets -set -nocase -filter {{name =~ "Versal*"}}\n'
+
+    @Driver.check_active
+    @step()
+    def get_versal_boot_mode(self, jtag_url: str = "TCP:127.0.0.1:3121") -> dict:
+        """Read ``CRP.BOOT_MODE_USER`` of the Versal on the JTAG chain.
+
+        Returns:
+            dict with ``raw``, ``pin_mode`` (mode in effect), ``use_alt`` and ``alt_mode``.
+        """
+        tcl = (
+            self._versal_select(jtag_url)
+            + f'puts "BOOTMODE=[mrd -force -value 0x{self.VERSAL_BOOT_MODE_USER:08X}]"\n'
+            + "disconnect\n"
+        )
+        stdout, stderr, returncode = self._run_xsdb(tcl, timeout=120)
+        match = re.search(r"BOOTMODE=(?:0x)?([0-9A-Fa-f]+)", stdout)
+        if returncode != 0 or not match:
+            raise ExecutionError(f"reading Versal boot mode failed: {stderr or stdout}")
+        raw = int(match.group(1), 16)
+        return {
+            "raw": raw,
+            "pin_mode": raw & 0xF,
+            "use_alt": bool(raw & self.VERSAL_USE_ALT),
+            "alt_mode": (raw >> self.VERSAL_ALT_SHIFT) & 0xF,
+        }
+
+    @Driver.check_active
+    @step()
+    def set_versal_boot_mode(
+        self,
+        mode,
+        reset: bool = False,
+        jtag_url: str = "TCP:127.0.0.1:3121",
+    ) -> int:
+        """Request a boot mode in software, optionally followed by a system reset.
+
+        Sets ``use_alt`` and ``alt_boot_mode`` in ``CRP.BOOT_MODE_USER`` so the mode pins
+        are ignored, then reads the register back and fails if it does not match.
+        With ``reset=True`` a system reset (``rst -system``) follows so the BootROM
+        picks the new mode up; without it the board keeps running.
+
+        Args:
+            mode: ``"jtag"``, ``"sd0"`` or an integer 0-15.
+            reset: reset the system after the write.
+            jtag_url: ``hw_server`` URL as seen from the host running xsdb.
+
+        Returns:
+            The value written to the register.
+        """
+        code = self.versal_boot_mode_value(mode)
+        value = self.VERSAL_USE_ALT | (code << self.VERSAL_ALT_SHIFT)
+        tcl = (
+            self._versal_select(jtag_url)
+            + f"mwr -force 0x{self.VERSAL_BOOT_MODE_USER:08X} 0x{value:08X}\n"
+            + f'puts "READBACK=[mrd -force -value 0x{self.VERSAL_BOOT_MODE_USER:08X}]"\n'
+        )
+        if reset:
+            tcl += "rst -system\nafter 500\n"
+        tcl += "disconnect\n"
+        stdout, stderr, returncode = self._run_xsdb(tcl, timeout=180)
+        match = re.search(r"READBACK=(?:0x)?([0-9A-Fa-f]+)", stdout)
+        if returncode != 0 or not match:
+            raise ExecutionError(f"setting Versal boot mode failed: {stderr or stdout}")
+        readback = int(match.group(1), 16)
+        if readback & ~0xF != value:
+            raise ExecutionError(
+                f"Versal boot mode read-back 0x{readback:08X} does not match "
+                f"requested 0x{value:08X}"
+            )
+        self.logger.info(
+            f"Versal boot mode set to {mode!r} (0x{value:08X})"
+            + (" with system reset" if reset else "")
+        )
+        return value
+
+    @Driver.check_active
+    @step()
+    def wait_versal_jtag(
+        self,
+        timeout: int = 60,
+        jtag_url: str = "TCP:127.0.0.1:3121",
+    ) -> None:
+        """Wait until a Versal device answers on the JTAG chain."""
+        deadline = time.monotonic() + timeout
+        last = ""
+        while True:
+            # A "targets -set -filter" selection is what _scope_tcl can restrict to one
+            # JTAG cable (``serial``), so use it as the presence test.
+            tcl = (
+                f"connect -url {jtag_url}\n"
+                'if {[catch {targets -set -nocase -filter {name =~ "Versal*"}}]} '
+                '{puts "NO_VERSAL"} else {puts "VERSAL_PRESENT"}\n'
+                "disconnect\n"
+            )
+            stdout, stderr, returncode = self._run_xsdb(tcl, timeout=60)
+            last = stderr or stdout
+            if "VERSAL_PRESENT" in stdout:
+                return
+            if time.monotonic() >= deadline:
+                raise ExecutionError(f"no Versal device on the JTAG chain after {timeout}s: {last}")
+            time.sleep(3)

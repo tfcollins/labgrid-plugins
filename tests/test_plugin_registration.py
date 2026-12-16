@@ -36,6 +36,7 @@ _DRIVERS = [
     "BootRPI",
     "BootSelMap",
     "BootVPK180",
+    "BootVersalJTAG",
     "BootZynq7000JTAGRecovery",
     "BootZynqMPJTAG",
     "ReflashVPK180SD",
