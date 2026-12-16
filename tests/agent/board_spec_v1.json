@@ -88,5 +88,5 @@
     "kuiper_devicetree": "release:zynqmp-zcu102-rev10-ad9081/m8_l4/m8_l4_vcxo122p88/system.dtb",
     "kuiper_kernel": "release:zynqmp-common/Image"
   },
-  "hash": "sha256:904aa1096990e43e6146781a5eddfe3da8032fbc92440df77ca202723faa1ef7"
+  "hash": "sha256:98d5e3f0d98a42629b6a295a8dbd5e38ca05e68e63f5fe407ba38db1f8497cb8"
 }
