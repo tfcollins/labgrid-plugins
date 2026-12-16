@@ -58,6 +58,7 @@ KNOWN_BOOT_STRATEGIES = [
     "BootFPGASoCTFTP",
     "BootRPI",
     "BootVPK180",
+    "BootVersalJTAG",
     "BootZynqMPJTAG",
     "BootZynq7000JTAGRecovery",
     "BootNoOSJTAG",

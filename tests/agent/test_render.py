@@ -162,7 +162,7 @@ def test_wizard_made_plug_renders_its_outlet_from_the_outlet_name(
 TEMPLATES = sorted(p.stem for p in (CONFIGS / "templates").glob("*.yaml"))
 JTAG_TEMPLATES = ["fabric-jtag", "soc-tftp", "zynqmp-jtag"]
 # The four templates that had no KuiperRelease before; sdmux/ssh/tftp always export one.
-NEW_KUIPER_TEMPLATES = ["fabric-jtag", "rpi-ssh", "soc-selmap", "zynqmp-jtag"]
+NEW_KUIPER_TEMPLATES = ["fabric-jtag", "rpi-ssh", "soc-selmap", "versal-jtag", "zynqmp-jtag"]
 # What every template rendered before the new variables existed (see the test below).
 BEFORE = Path(__file__).parent / "rendered_without_new_vars.json"
 FABRIC_VARS = {"bitstream_path": "/srv/system_top.bit", "kernel_path": "/srv/simpleImage.strip"}

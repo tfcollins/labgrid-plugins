@@ -95,10 +95,11 @@ def test_what_a_template_uses_that_the_board_lacks_is_named():
 
 
 def test_a_board_with_jtag_is_recommended_every_jtag_template():
-    # No guess from the carrier: all three use the JTAG cable.
+    # No guess from the carrier: all four use the JTAG cable.
     assert recommend.rank_templates(_templates(), {"jtag"}) == [
         ("fabric-jtag", "recommended"),
         ("soc-tftp", "recommended"),
+        ("versal-jtag", "recommended"),
         ("zynqmp-jtag", "recommended"),
         ("rpi-ssh", "fits"),
         ("soc-selmap", "fits"),
@@ -129,6 +130,7 @@ def test_a_board_with_both_is_recommended_every_template_using_either():
         ("fabric-jtag", "recommended"),
         ("soc-sdmux", "recommended"),
         ("soc-tftp", "recommended"),
+        ("versal-jtag", "recommended"),
         ("zynqmp-jtag", "recommended"),
         ("rpi-ssh", "fits"),
         ("soc-selmap", "fits"),

@@ -51,6 +51,7 @@ def test_stock_templates_are_named_by_boot_path():
         "soc-selmap.yaml",
         "soc-ssh.yaml",
         "soc-tftp.yaml",
+        "versal-jtag.yaml",
         "zynqmp-jtag.yaml",
     ]
 
