@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import signal
+import sys
 from contextlib import contextmanager
 from unittest.mock import MagicMock
 
@@ -103,6 +104,43 @@ def test_request_propagates_child_exit_code(monkeypatch):
     monkeypatch.setattr(rc_mod, "_run_child", lambda c, e: 3)
     result = CliRunner().invoke(cli, ["request", "--part", "adrv9002", "--run", "false"])
     assert result.exit_code == 3
+
+
+def test_request_passes_literal_argv_and_releases_after_child(monkeypatch, tmp_path):
+    output = tmp_path / "child-output"
+    literal = "--name=spaces and $SHELL"
+
+    @contextmanager
+    def lease(**kwargs):
+        yield _fake_lease()
+        assert output.read_text() == literal
+
+    monkeypatch.setattr(rc_mod, "request", lease)
+    result = CliRunner().invoke(
+        cli,
+        [
+            "request",
+            "--part",
+            "adrv9002",
+            "--",
+            sys.executable,
+            "-c",
+            "import sys; from pathlib import Path; Path(sys.argv[1]).write_text(sys.argv[2])",
+            str(output),
+            literal,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+
+def test_request_rejects_both_child_command_forms(monkeypatch):
+    request = MagicMock()
+    monkeypatch.setattr(rc_mod, "request", request)
+    result = CliRunner().invoke(
+        cli, ["request", "--part", "adrv9002", "--run", "true", "--", "another-command"]
+    )
+    assert result.exit_code == 2
+    request.assert_not_called()
 
 
 def test_request_power_down_flag_passed(monkeypatch):

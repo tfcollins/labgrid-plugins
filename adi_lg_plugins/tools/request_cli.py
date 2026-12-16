@@ -66,13 +66,17 @@ def _restore_term_handler(previous) -> None:
         pass
 
 
-def _run_child(run_cmd: str, env: dict) -> int:
+def _run_child(run_cmd: str | tuple[str, ...], env: dict) -> int:
     """Run the user command with the board's interfaces in its environment.
 
     Uses Popen so an interrupt (Ctrl-C / SIGTERM) stops the child before
     re-raising, letting request()'s context manager release the board.
     """
-    proc = subprocess.Popen(run_cmd, shell=True, env=env)  # noqa: S602 - user cmd by design
+    try:
+        proc = subprocess.Popen(run_cmd, shell=isinstance(run_cmd, str), env=env)
+    except OSError as exc:
+        click.echo(f"Could not start command: {exc}", err=True)
+        return 127 if isinstance(exc, FileNotFoundError) else 126
     try:
         return proc.wait()
     except KeyboardInterrupt:
@@ -133,6 +137,7 @@ def _run_child(run_cmd: str, env: dict) -> int:
     default=None,
     help="Command to run with IIO_URI / LG_PLACE / LG_CARRIER / HW_DAUGHTER / HW_CARRIER exported",
 )
+@click.argument("argv", nargs=-1, type=click.UNPROCESSED)
 def request_cmd(
     part,
     carrier,
@@ -147,8 +152,15 @@ def request_cmd(
     power_down,
     coord,
     run_cmd,
+    argv,
 ):
-    """Request a board by part, provision it, run a command against it, and release it."""
+    """Request a board, run a command against it, and release it.
+
+    Pass the executable and its arguments after -- to run without a shell.
+    """
+    if run_cmd is not None and argv:
+        raise click.UsageError("Use either --run or a command after --.")
+    child_command = argv or run_cmd
     if no_boot:
         if mode != "uri" and mode != "reserve":
             raise click.UsageError("--no-boot cannot be used with --mode flash")
@@ -169,7 +181,7 @@ def request_cmd(
             coord=coord,
             power_down=power_down,
         ) as board:
-            if not run_cmd:
+            if not child_command:
                 console.print(board.uri or board.place)
                 return
             env = os.environ.copy()
@@ -192,7 +204,7 @@ def request_cmd(
                 console.print(f"[green]Reserved {board.place} (no boot — LG_ENV exported)[/green]")
             else:
                 console.print(f"[green]Booted {board.place} -> {board.uri}[/green]")
-            rc = _run_child(run_cmd, env)
+            rc = _run_child(child_command, env)
             sys.exit(rc)
     except KeyboardInterrupt:
         console.print("[bold red]Interrupted — board released[/bold red]")

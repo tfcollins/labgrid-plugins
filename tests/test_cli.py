@@ -1,3 +1,4 @@
+import json
 import os
 from unittest.mock import MagicMock, patch
 
@@ -16,6 +17,27 @@ def test_cli_help(runner):
     result = runner.invoke(cli, ["--help"])
     assert result.exit_code == 0
     assert "ADI Labgrid Plugins CLI" in result.output
+
+
+def test_cli_schema_describes_nested_commands_and_required_options(runner):
+    result = runner.invoke(cli, ["schema", "request"])
+    assert result.exit_code == 0, result.output
+    schema = json.loads(result.stdout)
+    assert schema["schema_version"] == 1
+    assert schema["path"] == ["adi-lg", "request"]
+    params = {param["name"]: param for param in schema["command"]["params"]}
+    assert params["part"]["required"]
+    assert params["mode"]["type"]["choices"] == ["uri", "flash", "reserve"]
+
+    root = json.loads(runner.invoke(cli, ["schema"]).stdout)["command"]
+    assert "add-hardware" in root["commands"]["netbox"]["commands"]
+
+
+def test_cli_schema_unknown_command_has_no_stdout(runner):
+    result = runner.invoke(cli, ["schema", "netbox", "unknown"])
+    assert result.exit_code == 2
+    assert not result.stdout
+    assert "Unknown command: adi-lg netbox unknown" in result.stderr
 
 
 def test_boot_fabric_help(runner):
@@ -436,8 +458,6 @@ def test_list_hardware_success(mock_list, mock_resolve, runner):
 @patch("adi_lg_plugins.tools.cli.resolve_coordinator")
 @patch("adi_lg_plugins.tools.cli.list_live_places")
 def test_list_hardware_json(mock_list, mock_resolve, runner):
-    import json
-
     from adi_lg_plugins.hw_ci.schema import Place
 
     mock_resolve.return_value = "localhost:20408"
@@ -452,12 +472,13 @@ def test_list_hardware_json(mock_list, mock_resolve, runner):
                 exporter="host-1",
             )
         ],
-        [],
+        [("place-bad", "missing carrier tag")],
     )
 
     result = runner.invoke(cli, ["list-hardware", "--json"])
     assert result.exit_code == 0
-    data = json.loads(result.output)
+    data = json.loads(result.stdout)
+    assert "place-bad: missing carrier tag" in result.stderr
     assert len(data) == 1
     assert data[0]["name"] == "place-1"
     assert data[0]["carrier"] == "zcu102"
