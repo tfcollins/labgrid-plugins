@@ -29,7 +29,7 @@ def test_golden_spec_renders_soc_sdmux(spec):
         "HomeAssistantOutlet",
     }
     assert resources["RawSerialPort"]["port"] == spec["connections"]["uart"]["serial_path"]
-    assert resources["NetworkService"]["address"] == "10.0.0.157"
+    assert resources["NetworkService"]["address"] == "192.0.2.157"
     kuiper = resources["KuiperRelease"]
     bf = spec["boot_files"]
     assert kuiper["release_version"] == bf["kuiper_release"]
@@ -64,7 +64,7 @@ def test_template_context(spec):
     ctx = render.template_context(spec, None)
     assert ctx["chip"] == "ad9081"
     assert ctx["carrier"] == "zcu102"
-    assert ctx["target_ip"] == "10.0.0.157"
+    assert ctx["target_ip"] == "192.0.2.157"
     assert ctx["serial_port"] == spec["connections"]["uart"]["serial_path"]
     assert ctx["sdmux_path"] == "/dev/sg0"
     assert ctx["boot_partition"].endswith("-part1")

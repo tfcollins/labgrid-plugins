@@ -34,7 +34,7 @@ def sdmux_config(password="analog"):
             "ZCU102_AD9081": {
                 "NetworkService": {
                     "cls": "NetworkService",
-                    "address": "10.0.0.157",
+                    "address": "192.0.2.157",
                     "username": "root",
                     "password": password,
                 },
@@ -238,7 +238,7 @@ def test_set_ip(full):
     cfg.groups["ZCU102_AD9081"]["NetworkService"]["address"] = "10.0.0.99"
     [p] = by_kind(run(full, cfg), "set-ip")
     assert p.ops == [
-        {"op": "set_primary_ip", "id": 42, "before": "10.0.0.157", "after": "10.0.0.99/22"}
+        {"op": "set_primary_ip", "id": 42, "before": "192.0.2.157", "after": "10.0.0.99/22"}
     ]
     cfg.groups["ZCU102_AD9081"]["NetworkService"]["address"] = "board.local"
     assert by_kind(run(full, cfg), "set-ip") == []

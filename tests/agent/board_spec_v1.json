@@ -1,6 +1,6 @@
 {
   "spec_version": 1,
-  "board": "mini2",
+  "board": "bench2",
   "device_id": 42,
   "state": "active",
   "managed": false,
@@ -16,10 +16,10 @@
     ],
     "defaults": {}
   },
-  "exporter_host": "mini2-host",
+  "exporter_host": "bench2-host",
   "carrier": "zcu102",
   "chip": "ad9081",
-  "target_ip": "10.0.0.157",
+  "target_ip": "192.0.2.157",
   "connections": {
     "power": [
       {
@@ -36,15 +36,15 @@
     ],
     "uart": {
       "dut_port": "Console",
-      "device": "console-exporter",
-      "port": "mini2-uart",
+      "device": "console-pc",
+      "port": "bench2-uart",
       "port_id": 412,
-      "serial_path": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0"
+      "serial_path": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0"
     },
     "jtag": null,
     "sd": {
       "dut_port": "SD",
-      "device": "sdmux-mini2",
+      "device": "sdmux-bench2",
       "device_id": 23,
       "serial": "000000001234",
       "settings": {
@@ -71,13 +71,13 @@
     "boot-strategy": "BootFPGASoC",
     "carrier": "zcu102",
     "daughter-board": "ad9081",
-    "runner": "hw-bq",
-    "board-location": "homelab"
+    "runner": "hw-bench",
+    "board-location": "lab"
   },
   "missing": [],
   "board_record": {
     "setup": "soc-sdmux",
-    "exporter_host": "mini2-host",
+    "exporter_host": "bench2-host",
     "state": "active",
     "extra_tags": {
       "hdl-config": "m8_l4_vcxo122p88"
