@@ -1,0 +1,52 @@
+## Exporter template: AMD Versal board whose boot mode is managed over JTAG
+## boot-strategy: BootVersalJTAG
+## For Versal boards (VEK280, VE2202, ...) with a JTAG cable. The strategy sets the
+## boot mode in CRP.BOOT_MODE_USER over JTAG, so no mode switch has to be changed,
+## and parks the board in JTAG boot mode for recovery if it does not boot.
+## xsdb runs on the client against the exporter's hw_server (`agent_url`, tcp::3121 =
+## the place's exporter host), so the exporter needs no Vivado/Vitis. The client's
+## xsdb must be a release that knows the part (2022.2 or newer).
+## KuiperRelease is exported only when kuiper_release is set.
+## Group naming convention: <CARRIER>_<CHIP>, from the carrier and chip fields.
+## Comments use "##": labgrid renders this file as Jinja2, where a line starting
+## with a single "#" is a template statement.
+## Power: `power` selects one of the fragments in power/ (default vesync), which
+## lists that type's `power_*` fields. Copy power/ alongside this file when using
+## it by hand. Outlet credentials are read from labgrid-exporter's environment
+## (e.g. EnvironmentFile=/etc/labgrid/exporter.env), never written here.
+## `jtag_serial` pins the JTAG cable when the hw_server sees more than one.
+##
+## Place tags (read by hardware-CI discovery and render-env):
+##   labgrid-client -x <coordinator>:20408 -p <place_name> set-tags \
+##       daughter-board=<chip_lower> carrier=<carrier_lower> \
+##       boot-strategy=BootVersalJTAG power-driver=<driver of the power type>
+## Relay types also need power-output-driver=<relay driver>. An optional
+## `runner` tag overrides the GH Actions runner label.
+## See exporter_configs/scripts/seed-place-tags.sh for a one-shot helper.
+
+{{ carrier | default("vek280") | upper }}_{{ chip | default("ve2202") | upper }}:
+  NetworkService:
+    cls: NetworkService
+    address: "{{ target_ip }}"
+    username: "{{ target_username | default('root') }}"
+    password: "{{ target_password | default('analog') }}"
+  RawSerialPort:
+    cls: RawSerialPort
+    port: "{{ serial_port | default('/dev/ttyUSB0') }}"
+    speed: 115200
+  XilinxDeviceJTAG:
+    cls: XilinxDeviceJTAG
+    agent_url: "tcp::3121"
+{%- if jtag_serial | default(none) %}
+    serial: {{ jtag_serial | default(none) | string | tojson }}
+{%- endif %}
+{%- if kuiper_release | default(none) %}
+  KuiperRelease:
+    cls: KuiperRelease
+    release_version: {{ kuiper_release | default(none) | string | tojson }}
+    cache_path: /tmp/kuiper_cache
+    BOOTBIN_path: {{ kuiper_bootbin | default(none) | tojson }}
+    device_tree_path: {{ kuiper_devicetree | default(none) | tojson }}
+    kernel_path: {{ kuiper_kernel | default(none) | tojson }}
+{%- endif %}
+{% include "power/" ~ (power | default("vesync")) ~ ".yaml" %}
