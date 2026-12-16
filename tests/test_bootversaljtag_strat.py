@@ -1,0 +1,143 @@
+"""Unit tests for the BootVersalJTAG strategy and the Versal boot-mode driver helpers."""
+
+from unittest.mock import MagicMock
+
+import pytest
+from labgrid.driver.exception import ExecutionError
+from labgrid.strategy import StrategyError
+
+from adi_lg_plugins.drivers.xilinxjtagdriver import XilinxJTAGDriver
+from adi_lg_plugins.strategies.bootversaljtag import BootVersalJTAG, Status
+
+
+@pytest.fixture(autouse=True)
+def no_sleep(monkeypatch):
+    monkeypatch.setattr(
+        "adi_lg_plugins.strategies.bootversaljtag.time.sleep", lambda *_a, **_kw: None
+    )
+
+
+def _make_strategy(**overrides):
+    target = MagicMock()
+    target.bind.side_effect = lambda item: setattr(item, "target", target)
+    s = BootVersalJTAG(target, "boot_versal")
+    s.power = MagicMock()
+    s.jtag = MagicMock()
+    s.shell = MagicMock()
+    for k, v in overrides.items():
+        setattr(s, k, v)
+    return s
+
+
+def test_booted_requests_sd0_with_reset_and_watches_console():
+    s = _make_strategy()
+    s.transition("booted")
+    s.jtag.wait_versal_jtag.assert_called_once()
+    s.jtag.set_versal_boot_mode.assert_called_once_with(
+        "sd0", reset=True, jtag_url="TCP:127.0.0.1:3121"
+    )
+    s.shell.console.expect.assert_called_once_with("login:", timeout=240)
+    assert s.status == Status.booted
+
+
+def test_console_is_opened_before_the_reset_without_logging_in():
+    s = _make_strategy()
+    order = []
+    s.target.activate.side_effect = lambda item: order.append(("activate", item))
+    s.jtag.set_versal_boot_mode.side_effect = lambda *a, **k: order.append(("mode", None))
+    s.transition("booted")
+    assert s.shell.bypass_login is True
+    shell_idx = order.index(("activate", s.shell))
+    assert shell_idx < order.index(("mode", None))
+
+
+def test_failed_boot_is_retried_from_a_power_cycle_then_parks_in_jtag_mode():
+    s = _make_strategy(boot_retries=1)
+    s.shell.console.expect.side_effect = TimeoutError("no marker")
+    with pytest.raises(StrategyError):
+        s.transition("booted")
+    assert s.power.off.call_count == 2 and s.power.on.call_count == 2
+    modes = [c.args[0] for c in s.jtag.set_versal_boot_mode.call_args_list]
+    assert modes == ["sd0", "sd0", "jtag"]
+    assert s.jtag.set_versal_boot_mode.call_args_list[-1].kwargs["reset"] is True
+    assert s.status == Status.recovery
+
+
+def test_second_attempt_can_succeed():
+    s = _make_strategy(boot_retries=1)
+    s.shell.console.expect.side_effect = [TimeoutError("no marker"), (0, b"", b"", b"")]
+    s.transition("booted")
+    assert s.status == Status.booted
+    modes = [c.args[0] for c in s.jtag.set_versal_boot_mode.call_args_list]
+    assert modes == ["sd0", "sd0"]
+
+
+def test_shell_logs_in_after_boot():
+    s = _make_strategy()
+    s.transition("shell")
+    assert s.shell.bypass_login is False
+    assert s.status == Status.shell
+
+
+def test_recovery_state_requests_jtag_mode():
+    s = _make_strategy()
+    s.transition("recovery")
+    s.jtag.set_versal_boot_mode.assert_called_once_with(
+        "jtag", reset=True, jtag_url="TCP:127.0.0.1:3121"
+    )
+    assert s.status == Status.recovery
+
+
+def test_unknown_is_not_a_target_state():
+    s = _make_strategy()
+    with pytest.raises(StrategyError):
+        s.transition("unknown")
+
+
+# ---- driver helpers ------------------------------------------------------------
+
+
+def _driver(stdout="", stderr="", rc=0):
+    d = XilinxJTAGDriver.__new__(XilinxJTAGDriver)
+    d.logger = MagicMock()
+    d._run_xsdb = MagicMock(return_value=(stdout, stderr, rc))
+    return d
+
+
+def test_boot_mode_codes():
+    assert XilinxJTAGDriver.versal_boot_mode_value("JTAG") == 0
+    assert XilinxJTAGDriver.versal_boot_mode_value("sd0") == 3
+    assert XilinxJTAGDriver.versal_boot_mode_value(0xA) == 0xA
+    for bad in ("nope", 16, -1, None):
+        with pytest.raises(ValueError):
+            XilinxJTAGDriver.versal_boot_mode_value(bad)
+
+
+def test_set_boot_mode_writes_use_alt_and_alt_mode_and_checks_readback():
+    d = _driver(stdout="READBACK=0x00003103\n")
+    assert d.set_versal_boot_mode.__wrapped__(d, "sd0") == 0x3100
+    tcl = d._run_xsdb.call_args.args[0]
+    assert "mwr -force 0xF1260200 0x00003100" in tcl
+    assert "rst -system" not in tcl
+
+
+def test_set_boot_mode_with_reset_adds_system_reset():
+    d = _driver(stdout="READBACK=0x00000100\n")
+    d.set_versal_boot_mode.__wrapped__(d, "jtag", reset=True)
+    assert "rst -system" in d._run_xsdb.call_args.args[0]
+
+
+def test_set_boot_mode_fails_on_readback_mismatch():
+    d = _driver(stdout="READBACK=0x00000003\n")
+    with pytest.raises(ExecutionError):
+        d.set_versal_boot_mode.__wrapped__(d, "sd0")
+
+
+def test_get_boot_mode_decodes_fields():
+    d = _driver(stdout="BOOTMODE=0x00003103\n")
+    assert d.get_versal_boot_mode.__wrapped__(d) == {
+        "raw": 0x3103,
+        "pin_mode": 3,
+        "use_alt": True,
+        "alt_mode": 3,
+    }

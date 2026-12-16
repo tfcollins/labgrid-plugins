@@ -22,6 +22,7 @@ _MODULES = (
     "bootopenfpgaloader",
     "bootrpi",
     "bootselmap",
+    "bootversaljtag",
     "bootvpk180",
     "bootzynq7000recovery",
     "bootzynqmpjtag",
