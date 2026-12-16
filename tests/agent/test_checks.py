@@ -137,6 +137,45 @@ def test_one_sided_optional_key_is_drift(spec, rendered, place, hand, want):
     assert item.status == "drift" and "xsdb_path" in item.message
 
 
+@pytest.mark.parametrize(
+    ("cls", "key", "value"),
+    [("HomeAssistantOutlet", "delay", 5.0), ("RawSerialPort", "speed", 115200)],
+    ids=["ha-delay", "serial-speed"],
+)
+@pytest.mark.parametrize("side", ["hand", "render"])
+def test_value_equal_to_resource_default_matches_an_absent_key(
+    spec, rendered, place, cls, key, value, side
+):
+    # tron and lablp hand files spell out HomeAssistantOutlet delay: 5.0, labgrid's default,
+    # while the render omits it; both mean the same, so that is not drift.
+    group = rendered["ZCU102_AD9081"]
+    group[cls].pop(key, None)
+    dep = copy.deepcopy(group)
+    (dep if side == "hand" else group)[cls][key] = value
+    deployed = DeployedConfig("p", "mini2", {"g": dep})
+    out = checks.check_records(spec, rendered, deployed, ["g"], place, CATALOG)
+    assert _status(out, "config") == ["pass"]
+
+
+def test_value_other_than_resource_default_is_still_drift(spec, rendered, place):
+    rendered["ZCU102_AD9081"]["HomeAssistantOutlet"].pop("delay", None)
+    dep = copy.deepcopy(rendered["ZCU102_AD9081"])
+    dep["HomeAssistantOutlet"]["delay"] = 8.0
+    deployed = DeployedConfig("p", "mini2", {"g": dep})
+    out = checks.check_records(spec, rendered, deployed, ["g"], place, CATALOG)
+    (item,) = _items(out, "config", "HomeAssistantOutlet")
+    assert item.status == "drift" and "delay" in item.message
+
+
+def test_unknown_resource_class_compares_as_written(spec, rendered, place):
+    rendered["ZCU102_AD9081"]["NoSuchResource"] = {"cls": "NoSuchResource"}
+    dep = copy.deepcopy(rendered["ZCU102_AD9081"])
+    dep["NoSuchResource"]["delay"] = 5.0
+    deployed = DeployedConfig("p", "mini2", {"g": dep})
+    out = checks.check_records(spec, rendered, deployed, ["g"], place, CATALOG)
+    assert _status(out, "config", "NoSuchResource") == ["drift"]
+
+
 def test_nuc_hand_config_has_no_config_drift(spec, place):
     # nuc: VCU118 + DAQ3, fabric-jtag; hand config sets only vivado_path and the cable serial.
     serial, vivado = "210308A3BB8D", "/tools/Xilinx/2025.1/Vivado"
