@@ -237,6 +237,8 @@ this package's outlets and every power option in upstream labgrid, grouped by ki
   (runs commands on the client), ``FileDigitalOutputDriver``, ``SerialPortDigitalOutputDriver``
   (toggles a line on the console's own serial port), ``ManualSwitchDriver``, and
   ``DockerDriver`` / ``QEMUDriver`` (virtual targets, not board power).
+- **Not offered yet:** ``FTDIGPIODriver`` (new in labgrid 26.1, a line on an FTDI chip's GPIO
+  bus, resource ``FTDIGPIO``). No board here is powered that way.
 - **Using a template by hand:** copy the ``power/`` directory alongside it, since labgrid resolves
   the include relative to the file.
 

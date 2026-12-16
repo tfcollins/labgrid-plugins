@@ -1652,6 +1652,11 @@ OpenFPGALoaderDriver
 through one exactly selected USB JTAG probe - no Vivado install required. Used by the
 ``BootOpenFPGALoader`` strategy.
 
+labgrid 26.1 added its own ``OpenFPGALoaderDriver`` (for ``AlteraUSBBlaster`` / ``USBDebugger``,
+with ``image``, ``board`` and ``frequency``). Importing ``adi_lg_plugins`` replaces it with
+this driver under the same name, so existing env files keep working; labgrid's own driver is not
+available while this package is imported.
+
 **Required Resource**: ``USBDebugger``, ``NetworkUSBDebugger``, or ``XilinxDeviceJTAG`` (the
 ``interface`` binding), identifying the exporter that owns the probe.
 

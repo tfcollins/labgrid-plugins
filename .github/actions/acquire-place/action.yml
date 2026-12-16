@@ -68,9 +68,10 @@ runs:
             echo "$out" >&2
             exit 1
           fi
-          # reserve --shell emits `LG_TOKEN=...` for `eval`.
+          # reserve --shell emits `export LG_RESERVATION=...` (labgrid >= 26.1) and/or the
+          # deprecated `export LG_TOKEN=...` for `eval`.
           eval "$out"
-          TOKEN="${LG_TOKEN:-}"
+          TOKEN="${LG_RESERVATION:-${LG_TOKEN:-}}"
           if [[ -n "$TOKEN" ]]; then
             "$LGCLIENT_RESOLVED" -x "$COORD" -p "+$TOKEN" acquire
           else

@@ -72,6 +72,31 @@ def test_import_registers_all_components():
     assert not missing_r, f"unregistered resources: {missing_r}"
 
 
+def test_registered_names_resolve_to_adi_classes():
+    """Each ADI name maps to the ADI class, not a same-named labgrid builtin.
+
+    labgrid 26.1 added its own OpenFPGALoaderDriver; env files, templates and the
+    BootOpenFPGALoader strategy mean this package's driver by that name.
+    """
+    from labgrid.factory import target_factory
+
+    import adi_lg_plugins  # noqa: F401
+
+    names = [n for n in _DRIVERS if n in target_factory.drivers]
+    names += [n for n in _RESOURCES if n in target_factory.resources]
+    wrong = {
+        n: target_factory.class_from_string(n).__module__
+        for n in names
+        if not target_factory.class_from_string(n).__module__.startswith("adi_lg_plugins.")
+    }
+    assert not wrong, f"names resolving to non-ADI classes: {wrong}"
+    assert all(
+        target_factory.drivers[n] is target_factory.class_from_string(n)
+        for n in names
+        if n in target_factory.drivers
+    )
+
+
 def test_never_retry_shim_importable():
     # Fork-only decorator must be shimmed locally (not from labgrid).
     from adi_lg_plugins.strategies._compat import never_retry

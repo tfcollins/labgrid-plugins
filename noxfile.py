@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from pathlib import Path
 
 import nox
@@ -17,6 +18,13 @@ def tests(session):
     # mode with their dev dependencies so the full repo test suite can import
     # both trees during collection.
     session.install("-e", ".[dev]", "-e", "coordinator/api[dev]")
+    # CI pins one leg to the labgrid the lab fleet runs (LABGRID_VERSION=26.0.1)
+    labgrid_version = os.environ.get("LABGRID_VERSION")
+    if labgrid_version:
+        session.install(f"labgrid=={labgrid_version}")
+    session.run(
+        "python", "-c", "import importlib.metadata as m; print('labgrid', m.version('labgrid'))"
+    )
     # Run pytest
     session.run("pytest", *session.posargs)
 

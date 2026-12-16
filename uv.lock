@@ -1259,7 +1259,7 @@ requires-dist = [
     { name = "jinja2", marker = "extra == 'netbox'", specifier = ">=3" },
     { name = "jsonschema", marker = "extra == 'dev'" },
     { name = "jsonschema", marker = "extra == 'netbox'" },
-    { name = "labgrid", specifier = ">=25.0,<26.1" },
+    { name = "labgrid", specifier = ">=25.0" },
     { name = "pylibiio" },
     { name = "pylibiio", marker = "extra == 'dev'" },
     { name = "pynetbox", marker = "extra == 'dev'", specifier = ">=7.6,<8" },

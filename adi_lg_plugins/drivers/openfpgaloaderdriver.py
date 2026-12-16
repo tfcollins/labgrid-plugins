@@ -8,10 +8,10 @@ import subprocess
 import attr
 from labgrid.driver.common import Driver
 from labgrid.driver.exception import ExecutionError
-from labgrid.factory import target_factory
 from labgrid.protocol import BootstrapProtocol
 from labgrid.step import step
 
+from .._registry import reg_driver_over_labgrid
 from ._remote import RemoteExecMixin
 
 _EXPORTER_PATH_PREFIX = "exporter:"
@@ -26,7 +26,7 @@ def _optional_int(value):
     return None if value in (None, "") else int(value)
 
 
-@target_factory.reg_driver
+@reg_driver_over_labgrid  # labgrid >= 26.1 has its own driver of this name
 @attr.s(eq=False)
 class OpenFPGALoaderDriver(RemoteExecMixin, Driver, BootstrapProtocol):
     """Load a bitstream using the exact bound USB debugger.

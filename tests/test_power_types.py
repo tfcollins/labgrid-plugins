@@ -43,6 +43,7 @@ NOT_OFFERED = {
     "FileDigitalOutputDriver",
     "SerialPortDigitalOutputDriver",
     "ManualSwitchDriver",
+    "FTDIGPIODriver",  # labgrid >= 26.1
 }
 
 
