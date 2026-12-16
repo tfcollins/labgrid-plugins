@@ -6,9 +6,14 @@ dicts; a resource difference names the class and the differing parameter keys on
 
 from __future__ import annotations
 
+import functools
 import json
 from dataclasses import dataclass
 
+import attr
+from labgrid.factory import target_factory
+
+import adi_lg_plugins.resources  # noqa: F401 - registers the ADI resource classes
 from adi_lg_plugins.agent.deployed import DeployedConfig
 from adi_lg_plugins.agent.redact import REDACTED
 from adi_lg_plugins.agent.render import expected_tags
@@ -109,15 +114,45 @@ def _key(params: dict) -> str:
     return json.dumps(params, sort_keys=True, default=str)
 
 
+@functools.cache
+def _defaults(cls: str) -> dict:
+    """The non-null attrs defaults of labgrid resource class ``cls``; {} when it is unknown."""
+    klass = target_factory.resources.get(cls)
+    if klass is None or not attr.has(klass):
+        return {}
+    return {
+        f.name: f.default
+        for f in attr.fields(klass)
+        if f.default is not attr.NOTHING
+        and f.default is not None
+        and not isinstance(f.default, attr.Factory)  # type: ignore[arg-type]
+    }
+
+
+def _is_default(cls: str, key: str, value) -> bool:
+    defaults = _defaults(cls)
+    if key not in defaults:
+        return False
+    default = defaults[key]
+    # 5 == 5.0 counts as equal, but True == 1 does not
+    return isinstance(value, bool) == isinstance(default, bool) and value == default
+
+
 def _compare_class(cls: str, want: list[dict], have: list[dict]) -> Item:
     # Secret values are redacted on at least one side; leave those keys out of the comparison.
     skip = {k for p in want + have for k, v in p.items() if v == REDACTED}
+
     # A null is treated as an absent key: every key a template can render as null defaults to
     # None in its resource, so a hand file omitting it means the same. Known exceptions
     # (KuiperRelease/CloudsmithRelease cache_path, Kasa username/password default non-None)
     # are never rendered null; a hand file writing them as an explicit null is not supported.
-    want = [{k: v for k, v in p.items() if k not in skip and v is not None} for p in want]
-    have = [{k: v for k, v in p.items() if k not in skip and v is not None} for p in have]
+    # Likewise a value equal to the resource class's default means the same as no key: a hand
+    # file spelling out HomeAssistantOutlet delay: 5.0 matches a render that omits it.
+    def keep(k, v) -> bool:
+        return k not in skip and v is not None and not _is_default(cls, k, v)
+
+    want = [{k: v for k, v in p.items() if keep(k, v)} for p in want]
+    have = [{k: v for k, v in p.items() if keep(k, v)} for p in have]
     if not have:
         return Item("config", cls, DRIFT, "rendered from NetBox but not in the deployed config")
     if not want:
