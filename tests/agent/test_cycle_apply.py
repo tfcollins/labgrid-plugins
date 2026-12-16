@@ -833,3 +833,84 @@ def test_agent_unit_start_timeout_covers_a_switch():
     unit = (HERE.parents[1] / "exporter_configs/agent/adi-lg-agent.service").read_text()
     timeouts = [line for line in unit.splitlines() if line.startswith("TimeoutStartSec=")]
     assert timeouts == ["TimeoutStartSec=900"]
+
+
+# --- the run that applies reports the state after the apply -----------------------------------
+
+
+def _seen(result):
+    """What NetBox gets about the host's boards, apart from the applies themselves."""
+    report = result.report
+    return report["configs"], report["checks"], report["proposals"]
+
+
+@pytest.mark.parametrize("fixture", ["new_board", "hand_board"])
+def test_the_applying_run_reports_what_the_next_run_sees(request, fixture):
+    # A report built from the scan taken before the apply asks NetBox to undo the change it
+    # just made (a set-ip back to the old address, a place match back to the hand exporter).
+    rig = request.getfixturevalue(fixture)
+    rig.spec(managed=True)
+    first = rig.run()
+    assert [a["status"] for a in first.report["applies"]] == ["in_sync"]
+    assert any(c["path"] == f"/{GEN}" for c in first.report["configs"])
+    rig.coord.calls.clear()
+    second = rig.run()
+    assert rig.coord.writes() == []  # the second run changes nothing
+    assert _seen(first) == _seen(second)
+
+
+def test_a_new_address_is_reported_after_its_apply(new_board):
+    # the nuc/lablp case: the board's primary IP changes in NetBox
+    rig = new_board
+    rig.spec(managed=True)
+    rig.run()
+    rig.spec(managed=True, target_ip="10.0.0.158")
+    first = rig.run()
+    assert "10.0.0.158" in (rig.root / GEN).read_text()
+    assert [p for p in first.report["proposals"] if "10.0.0.157" in json.dumps(p)] == []
+    assert _seen(first) == _seen(rig.run())
+
+
+def test_nothing_applied_reads_the_coordinator_once(new_board, monkeypatch):
+    rig = new_board
+    rig.spec(managed=True)
+    rig.run()
+    reads = []
+    real = cycle.coordinator.list_places
+    monkeypatch.setattr(
+        cycle.coordinator, "list_places", lambda api: reads.append(api) or real(api)
+    )
+    rig.run()
+    assert len(reads) == 1
+
+
+def test_dry_run_reads_the_coordinator_once(hand_board, monkeypatch):
+    rig = hand_board
+    rig.spec(managed=True)
+    reads = []
+    real = cycle.coordinator.list_places
+    monkeypatch.setattr(
+        cycle.coordinator, "list_places", lambda api: reads.append(api) or real(api)
+    )
+    rig.run(dry_run=True)
+    assert len(reads) == 1
+
+
+def test_coordinator_gone_after_the_apply_makes_the_board_unknown(new_board, monkeypatch):
+    rig = new_board
+    rig.spec(managed=True)
+    real = cycle.coordinator.list_places
+    reads = []
+
+    def places(api):
+        reads.append(api)
+        if len(reads) > 1:
+            raise ConnectionError("down")
+        return real(api)
+
+    monkeypatch.setattr(cycle.coordinator, "list_places", places)
+    result = rig.run()
+    assert [a["status"] for a in result.report["applies"]] == ["in_sync"]
+    mine = [c for c in result.report["checks"] if c["board"] == BOARD]
+    assert mine and all(c["status"] == "unknown" for c in mine)
+    assert [p for p in result.report["proposals"] if p.get("board") == BOARD] == []
