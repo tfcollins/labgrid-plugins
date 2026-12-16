@@ -11,6 +11,7 @@ coordinator unreachable, nothing is applied and every managed board is reported 
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
 import logging
 import os
@@ -232,6 +233,80 @@ def _log_response(response) -> None:
         )
 
 
+RECHECK_COORDINATOR_DOWN = "coordinator unreachable after this run's apply"
+
+
+@dataclass
+class _Scan:
+    """This host's exporter configs and the coordinator's view of them, at one moment."""
+
+    deployed: list[DeployedConfig]
+    usable: list[DeployedConfig]
+    places: list[dict] | None
+    resources: list | None
+    catalog: dict | None
+    boards: dict
+
+
+def _scan(cfg: AgentConfig, host, api: str, client, unit_problems: list[str]) -> _Scan:
+    deployed = find_deployed(
+        cfg.root,
+        hostname=cfg.exporter_hostname,
+        is_active=make_is_active(cfg, host),
+        problems=unit_problems,
+    )
+    usable = selectable(deployed)
+    places = _coordinator_read("places", coordinator.list_places, api)
+    resources = catalog = None
+    if places is not None:  # the coordinator is down otherwise: don't wait on it twice more
+        resources = _coordinator_read("resources", coordinator.list_resources, api)
+        catalog = _coordinator_read("catalog", coordinator.get_catalog, api)
+    boards = _select_boards(places, usable, client, cfg.host_device)
+    return _Scan(deployed, usable, places, resources, catalog, boards)
+
+
+def _compare(cfg, client, setups, hardware, scan: _Scan, specs: dict):
+    """(checks, proposals, spec fetches NetBox answered "unavailable") for the scan's boards.
+
+    Fetches only the specs ``specs`` lacks, and stores them there for the apply step.
+    """
+    check_list: list[dict] = []
+    proposal_list: list[dict] = []
+    unavailable = 0
+    for name in sorted(scan.boards):
+        deployed_cfg, groups, place = scan.boards[name]
+        try:
+            if name not in specs:
+                specs[name] = client.spec(name)
+            outcomes, props = _check_board(
+                name, specs[name], cfg, client, setups, hardware, deployed_cfg, groups, place,
+                scan.resources, scan.catalog, True,
+            )  # fmt: skip
+        except Exception as e:  # noqa: BLE001 - one bad board must not stop the others
+            if isinstance(e, NetBoxUnavailable):
+                unavailable += 1
+            log.warning("board %s: %s", name, type(e).__name__)
+            outcomes, props = _unknown(name, _error_message(e)), []
+        check_list += outcomes
+        proposal_list += props
+    return check_list, proposal_list, unavailable
+
+
+def _state_boards(cfg: AgentConfig) -> dict | None:
+    """The state file's boards, or None when it can't be read."""
+    try:
+        return copy.deepcopy(AgentState.load(_state_path(cfg)).boards)
+    except Exception:  # noqa: BLE001 - the apply step reports an unreadable state itself
+        return None
+
+
+def _touched(before: dict | None, after: dict | None) -> set[str]:
+    """Boards whose entry in the state file this run's apply step changed."""
+    if before is None or after is None:
+        return set()
+    return {n for n in set(before) | set(after) if before.get(n) != after.get(n)}
+
+
 def run_cycle(cfg: AgentConfig, *, dry_run: bool = False) -> CycleResult:
     """Scan, compare, and (unless ``dry_run``) post one report.
 
@@ -242,25 +317,13 @@ def run_cycle(cfg: AgentConfig, *, dry_run: bool = False) -> CycleResult:
     client = make_client(cfg)
     hardware: HostHardware = discover_local(cfg.root)
     host = make_host_ops(cfg)
-    unit_problems: list[str] = []
-    deployed = find_deployed(
-        cfg.root,
-        hostname=cfg.exporter_hostname,
-        is_active=make_is_active(cfg, host),
-        problems=unit_problems,
-    )
-    usable = selectable(deployed)
-    errors: list[str] = []
-
     api = coordinator._resolve_api(cfg.coordinator)  # LG_COORDINATOR is the gRPC address
-    places = _coordinator_read("places", coordinator.list_places, api)
-    resources = catalog = None
-    if places is not None:  # the coordinator is down otherwise: don't wait on it twice more
-        resources = _coordinator_read("resources", coordinator.list_resources, api)
-        catalog = _coordinator_read("catalog", coordinator.get_catalog, api)
-
+    unit_problems: list[str] = []
+    scan = _scan(cfg, host, api, client, unit_problems)
+    deployed, usable, places = scan.deployed, scan.usable, scan.places
+    boards = scan.boards
+    errors: list[str] = []
     setups = client.setups()
-    boards = _select_boards(places, usable, client, cfg.host_device)
 
     # An exporter unit whose name or config is unknown (e.g. an EnvironmentFile this user
     # can't read): its places can't be matched, so say so rather than report 0 boards.
@@ -283,28 +346,16 @@ def run_cycle(cfg: AgentConfig, *, dry_run: bool = False) -> CycleResult:
     else:
         if not boards and any(d.exporter for d in deployed):
             errors.append("this host runs exporter configs but no coordinator place matches them")
-        unavailable = 0
-        for name in sorted(boards):
-            deployed_cfg, groups, place = boards[name]
-            try:
-                specs[name] = spec = client.spec(name)
-                outcomes, props = _check_board(
-                    name, spec, cfg, client, setups, hardware, deployed_cfg, groups, place,
-                    resources, catalog, True,
-                )  # fmt: skip
-            except Exception as e:  # noqa: BLE001 - one bad board must not stop the others
-                if isinstance(e, NetBoxUnavailable):
-                    unavailable += 1
-                    netbox_down = True
-                log.warning("board %s: %s", name, type(e).__name__)
-                outcomes, props = _unknown(name, _error_message(e)), []
-            check_list += outcomes
-            proposal_list += props
+        check_list, proposal_list, unavailable = _compare(
+            cfg, client, setups, hardware, scan, specs
+        )
+        netbox_down = unavailable > 0
         if boards and unavailable == len(boards):
             raise NetBoxUnavailable("every board spec fetch failed")
 
     # this run's own check 1 per board: a switch only starts from a clean check
     level1 = {c["board"]: c["status"] for c in check_list if c.get("level") == 1}
+    before = None if dry_run else _state_boards(cfg)
     applies, apply_errors = _apply_step(
         cfg,
         boards=boards,
@@ -320,6 +371,22 @@ def run_cycle(cfg: AgentConfig, *, dry_run: bool = False) -> CycleResult:
         dry_run=dry_run,
     )
     errors += apply_errors
+
+    touched = _touched(before, None if dry_run else _state_boards(cfg))
+    if touched:
+        # The scan above is from before the apply: reported as is, its checks and proposals
+        # would ask NetBox to undo what was just applied (a set-ip back to the old address).
+        # Compare again from the host and coordinator as they are now.
+        rescan = _scan(cfg, host, api, client, [])
+        if rescan.places is None:
+            log.warning("re-check after apply: coordinator unavailable; %s unknown", touched)
+            check_list = [c for c in check_list if c["board"] not in touched]
+            proposal_list = [p for p in proposal_list if p.get("board") not in touched]
+            for name in sorted(touched):
+                check_list += _unknown(name, RECHECK_COORDINATOR_DOWN, "coordinator", "places")
+        else:
+            deployed = rescan.deployed
+            check_list, proposal_list, _ = _compare(cfg, client, setups, hardware, rescan, specs)
 
     report = redact(
         {
