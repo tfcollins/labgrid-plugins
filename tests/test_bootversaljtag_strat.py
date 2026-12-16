@@ -24,6 +24,7 @@ def _make_strategy(**overrides):
     s.power = MagicMock()
     s.jtag = MagicMock()
     s.shell = MagicMock()
+    s.ssh = None
     for k, v in overrides.items():
         setattr(s, k, v)
     return s
@@ -92,6 +93,82 @@ def test_unknown_is_not_a_target_state():
     s = _make_strategy()
     with pytest.raises(StrategyError):
         s.transition("unknown")
+
+
+# ---- staging over SSH ----------------------------------------------------------
+
+
+def _staging_strategy(tmp_path, **overrides):
+    files = {}
+    for name in ("BOOT.BIN", "Image", "tetra.dtb"):
+        f = tmp_path / name
+        f.write_bytes(b"x")
+        files[name] = str(f)
+    kwargs = {
+        "local_boot_bin": files["BOOT.BIN"],
+        "local_kernel": files["Image"],
+        "local_device_tree": files["tetra.dtb"],
+        **overrides,
+    }
+    s = _make_strategy(**kwargs)
+    s.ssh = MagicMock()
+    return s, files
+
+
+def test_staging_installs_files_then_reboots_into_them(tmp_path):
+    s, files = _staging_strategy(tmp_path)
+    s.transition("booted")
+    puts = [c.args for c in s.ssh.put.call_args_list]
+    assert puts == [
+        (files["BOOT.BIN"], "/boot/BOOT.BIN.new"),
+        (files["Image"], "/boot/Image.new"),
+        (files["tetra.dtb"], "/boot/system.dtb.new"),
+    ]
+    cmds = [c.args[0] for c in s.ssh.run_check.call_args_list]
+    assert cmds == [
+        "mv -f '/boot/BOOT.BIN.new' '/boot/BOOT.BIN'",
+        "mv -f '/boot/Image.new' '/boot/Image'",
+        "mv -f '/boot/system.dtb.new' '/boot/system.dtb'",
+        "sync",
+    ]
+    assert s.jtag.set_versal_boot_mode.call_count == 2
+    assert s.status == Status.booted
+
+
+def test_no_staging_without_files():
+    s = _make_strategy()
+    s.ssh = MagicMock()
+    s.transition("booted")
+    s.ssh.put.assert_not_called()
+    assert s.jtag.set_versal_boot_mode.call_count == 1
+
+
+def test_missing_local_file_is_an_error(tmp_path):
+    s, _ = _staging_strategy(tmp_path, local_kernel=str(tmp_path / "absent"))
+    with pytest.raises(StrategyError, match="does not exist"):
+        s.transition("booted")
+    s.ssh.put.assert_not_called()
+
+
+def test_staging_requires_ssh_binding(tmp_path):
+    s, _ = _staging_strategy(tmp_path)
+    s.ssh = None
+    with pytest.raises(StrategyError, match="ssh"):
+        s.transition("booted")
+
+
+def test_env_vars_configure_staging(monkeypatch):
+    monkeypatch.setenv("LG_SM_BITSTREAM", "/a/BOOT.BIN")
+    monkeypatch.setenv("LG_SM_KERNEL", "/a/Image")
+    monkeypatch.setenv("LG_SM_DT", "/a/x.dtb")
+    monkeypatch.setenv("LG_SM_STAGE_TIMEOUT", "30")
+    s = _make_strategy()
+    assert s._stage_files() == [
+        ("/a/BOOT.BIN", "BOOT.BIN"),
+        ("/a/Image", "Image"),
+        ("/a/x.dtb", "system.dtb"),
+    ]
+    assert s.stage_timeout == 30
 
 
 # ---- driver helpers ------------------------------------------------------------
