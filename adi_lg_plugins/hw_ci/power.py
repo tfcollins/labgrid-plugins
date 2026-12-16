@@ -19,6 +19,9 @@ Deliberately not offered (no exporter resource to describe):
 ``SerialPortDigitalOutputDriver`` (toggles a line on the console's own serial
 port), ``ManualSwitchDriver``, and ``DockerDriver`` / ``QEMUDriver`` (virtual
 targets, not board power).
+
+Not offered yet: ``FTDIGPIODriver`` (labgrid 26.1, a line on an FTDI chip's GPIO bus,
+resource ``FTDIGPIO``); no board here is powered that way.
 """
 
 from __future__ import annotations

@@ -118,8 +118,10 @@ def test_discovered_ssh_address_survives_real_resource_refresh(tmp_path, live_ad
     )
     resource._remote_entry = entry
     manager = RemotePlaceManager.__new__(RemotePlaceManager)
+    # labgrid < 26.1 polls resources + unmanaged_resources, 26.1 polls expanded_resources
     manager.resources = []
     manager.unmanaged_resources = [resource]
+    manager.expanded_resources = [resource]
     manager.loop = SimpleNamespace(is_running=lambda: True)
     manager.logger = logging.getLogger("test_remote_refresh")
     s.ssh.networkservice = resource
