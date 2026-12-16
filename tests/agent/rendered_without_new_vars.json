@@ -8,14 +8,14 @@
         "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
       },
       "NetworkService": {
-        "address": "10.0.0.157",
+        "address": "192.0.2.157",
         "cls": "NetworkService",
         "password": "<redacted>",
         "username": "root"
       },
       "RawSerialPort": {
         "cls": "RawSerialPort",
-        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0",
         "speed": 115200
       },
       "XilinxDeviceJTAG": {
@@ -40,14 +40,14 @@
         "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
       },
       "NetworkService": {
-        "address": "10.0.0.157",
+        "address": "192.0.2.157",
         "cls": "NetworkService",
         "password": "<redacted>",
         "username": "root"
       },
       "RawSerialPort": {
         "cls": "RawSerialPort",
-        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0",
         "speed": 115200
       }
     }
@@ -74,14 +74,14 @@
         "use_with_sdmux": true
       },
       "NetworkService": {
-        "address": "10.0.0.157",
+        "address": "192.0.2.157",
         "cls": "NetworkService",
         "password": "<redacted>",
         "username": "root"
       },
       "RawSerialPort": {
         "cls": "RawSerialPort",
-        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0",
         "speed": 115200
       },
       "USBSDMuxDevice": {
@@ -112,14 +112,14 @@
         "use_with_sdmux": true
       },
       "NetworkService": {
-        "address": "10.0.0.157",
+        "address": "192.0.2.157",
         "cls": "NetworkService",
         "password": "<redacted>",
         "username": "root"
       },
       "RawSerialPort": {
         "cls": "RawSerialPort",
-        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0",
         "speed": 115200
       },
       "USBSDMuxDevice": {
@@ -137,14 +137,14 @@
         "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
       },
       "NetworkService": {
-        "address": "10.0.0.157",
+        "address": "192.0.2.157",
         "cls": "NetworkService",
         "password": "<redacted>",
         "username": "root"
       },
       "RawSerialPort": {
         "cls": "RawSerialPort",
-        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0",
         "speed": 115200
       }
     }
@@ -166,14 +166,14 @@
         "release_version": "2023_R2_P1"
       },
       "NetworkService": {
-        "address": "10.0.0.157",
+        "address": "192.0.2.157",
         "cls": "NetworkService",
         "password": "<redacted>",
         "username": "root"
       },
       "RawSerialPort": {
         "cls": "RawSerialPort",
-        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0",
         "speed": 115200
       }
     }
@@ -195,14 +195,14 @@
         "release_version": "2023_R2_P1"
       },
       "NetworkService": {
-        "address": "10.0.0.157",
+        "address": "192.0.2.157",
         "cls": "NetworkService",
         "password": "<redacted>",
         "username": "root"
       },
       "RawSerialPort": {
         "cls": "RawSerialPort",
-        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0",
         "speed": 115200
       }
     }
@@ -224,14 +224,14 @@
         "release_version": "2023_R2_P1"
       },
       "NetworkService": {
-        "address": "10.0.0.157",
+        "address": "192.0.2.157",
         "cls": "NetworkService",
         "password": "<redacted>",
         "username": "root"
       },
       "RawSerialPort": {
         "cls": "RawSerialPort",
-        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0",
         "speed": 115200
       },
       "XilinxDeviceJTAG": {
@@ -261,14 +261,14 @@
         "release_version": "2023_R2_P1"
       },
       "NetworkService": {
-        "address": "10.0.0.157",
+        "address": "192.0.2.157",
         "cls": "NetworkService",
         "password": "<redacted>",
         "username": "root"
       },
       "RawSerialPort": {
         "cls": "RawSerialPort",
-        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0",
         "speed": 115200
       },
       "XilinxDeviceJTAG": {
@@ -290,14 +290,14 @@
         "url": "{{ env[\"HOMEASSISTANT_URL\"] }}"
       },
       "NetworkService": {
-        "address": "10.0.0.157",
+        "address": "192.0.2.157",
         "cls": "NetworkService",
         "password": "<redacted>",
         "username": "root"
       },
       "RawSerialPort": {
         "cls": "RawSerialPort",
-        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_BCA68DE82B6E6E9011E7151BA60BB61-if00-port0",
+        "port": "/dev/serial/by-id/usb-Silicon_Labs_CP2108_Quad_USB_to_UART_Bridge_Controller_0A1B2C3D4E5F6A7B8C9D0E1F2A3B4C5-if00-port0",
         "speed": 115200
       },
       "XilinxDeviceJTAG": {
