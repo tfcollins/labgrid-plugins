@@ -12,7 +12,7 @@ authors = [
     {name = "Analog Devices, Inc."},
 ]
 dependencies = [
-    "labgrid>=25.0",
+    "labgrid>=25.0,<26.1",  # 26.1 breaks BootSelMap (RemotePlaceManager.expanded_resources) and adds FTDIGPIODriver
     "pyvesync>=1.1.5,<3.0.0",
     "tqdm",
     "pysnmp",
