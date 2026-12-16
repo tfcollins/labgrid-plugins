@@ -12,6 +12,12 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
+        # "latest" resolves the newest labgrid release (how 26.1 surfaced); the pinned leg
+        # keeps testing the version uv.lock and the lab fleet run.
+        labgrid: ["latest"]
+        include:
+          - python-version: "3.12"
+            labgrid: "26.0.1"
 
     steps:
     - uses: actions/checkout@v4
@@ -40,6 +46,8 @@ jobs:
         sudo apt-get install -y --no-install-recommends u-boot-tools
 
     - name: Run tests with nox
+      env:
+        LABGRID_VERSION: ${{ matrix.labgrid != 'latest' && matrix.labgrid || '' }}
       run: |
         # Only run unit tests that don't require hardware or large downloads
         nox -s tests -- \

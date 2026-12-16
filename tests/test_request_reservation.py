@@ -21,6 +21,13 @@ def test_parse_token_extracts_lg_token():
     assert reservation._parse_token("no token here") is None
 
 
+def test_parse_token_prefers_lg_reservation():
+    # labgrid 26.1 prints both; later releases drop LG_TOKEN
+    both = "export LG_RESERVATION=abc123\nexport LG_TOKEN=abc123\n"
+    assert reservation._parse_token(both) == "abc123"
+    assert reservation._parse_token("export LG_RESERVATION=xyz9\n") == "xyz9"
+
+
 def test_parse_allocated_place_finds_place_in_allocations_block():
     out = (
         "Reservation 'abc123':\n"

@@ -27,8 +27,12 @@ def _filter_args(filt: dict[str, str]) -> list[str]:
 
 
 def _parse_token(stdout: str) -> str | None:
-    m = re.search(r"LG_TOKEN=(\S+)", stdout)
-    return m.group(1) if m else None
+    # labgrid >= 26.1 prints LG_RESERVATION and keeps LG_TOKEN for one more release only
+    for var in ("LG_RESERVATION", "LG_TOKEN"):
+        m = re.search(rf"\b{var}=(\S+)", stdout)
+        if m:
+            return m.group(1)
+    return None
 
 
 def _parse_allocated_place(stdout: str, token: str) -> str | None:

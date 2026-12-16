@@ -39,3 +39,31 @@ def test_any_other_duplicate_still_raises():
     ours = _cls("OpenFPGALoaderDriver", "adi_lg_plugins.drivers.openfpgaloaderdriver")
     with pytest.raises(RegistrationError):
         reg_driver_over_labgrid(ours, factory=factory)
+
+
+def test_takeover_records_base_classes_like_reg_driver():
+    factory = TargetFactory()
+    factory.reg_driver(_cls("OpenFPGALoaderDriver", "labgrid.driver.openfpgaloaderdriver"))
+    mixin = _cls("RemoteExecMixin", "adi_lg_plugins.drivers._remote")
+    ours = type(
+        "OpenFPGALoaderDriver",
+        (mixin,),
+        {"__module__": "adi_lg_plugins.drivers.openfpgaloaderdriver"},
+    )
+    reg_driver_over_labgrid(ours, factory=factory)
+    assert factory.class_from_string("RemoteExecMixin") is mixin
+
+
+def test_registering_our_own_class_twice_raises():
+    factory = TargetFactory()
+    ours = _cls("OpenFPGALoaderDriver", "adi_lg_plugins.drivers.openfpgaloaderdriver")
+    reg_driver_over_labgrid(ours, factory=factory)
+    with pytest.raises(RegistrationError):
+        reg_driver_over_labgrid(ours, factory=factory)
+
+
+def test_a_labgrid_resource_of_the_same_name_is_not_taken_over():
+    factory = TargetFactory()
+    factory.reg_resource(_cls("SomeThing", "labgrid.resource.something"))
+    with pytest.raises(RegistrationError):
+        reg_driver_over_labgrid(_cls("SomeThing", "adi_lg_plugins.drivers.x"), factory=factory)

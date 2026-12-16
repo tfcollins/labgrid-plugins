@@ -17,6 +17,8 @@ from __future__ import annotations
 import importlib
 import logging
 
+from labgrid.factory import target_factory
+
 logger = logging.getLogger(__name__)
 
 _MODULES = (
@@ -44,3 +46,13 @@ for _m in _MODULES:
         importlib.import_module(f"{__name__}.{_m}")
     except Exception as exc:  # noqa: BLE001 - optional deps may be absent
         logger.warning("adi_lg_plugins: driver %r not registered (%s)", _m, exc)
+
+_ofl = target_factory.drivers.get("OpenFPGALoaderDriver")
+if _ofl is not None and not _ofl.__module__.startswith("adi_lg_plugins."):
+    # labgrid >= 26.1 ships its own driver of this name; it ignores the ADI arguments
+    # (cable, usb_serial, fpga_part, allow_flash) and would program through any USBDebugger.
+    logger.error(
+        "adi_lg_plugins: OpenFPGALoaderDriver resolves to %s, not the ADI driver; "
+        "env files using it will not get the ADI driver",
+        _ofl.__module__,
+    )

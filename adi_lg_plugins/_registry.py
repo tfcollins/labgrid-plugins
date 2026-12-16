@@ -23,7 +23,11 @@ def reg_driver_over_labgrid(cls: type, *, factory: TargetFactory = target_factor
     """
     name = cls.__name__
     existing = factory.all_classes.get(name)
-    if existing is None or not existing.__module__.startswith(_LABGRID_PREFIX):
+    if (
+        existing is None
+        or factory.drivers.get(name) is not existing  # a resource, protocol or base class
+        or not existing.__module__.startswith(_LABGRID_PREFIX)
+    ):
         return factory.reg_driver(cls)
     factory.drivers[name] = cls
     factory.all_classes[name] = cls
