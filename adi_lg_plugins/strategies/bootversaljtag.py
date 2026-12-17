@@ -83,6 +83,11 @@ class BootVersalJTAG(Strategy):
         remote_kernel: File name written for ``local_kernel``.
         remote_device_tree: File name written for ``local_device_tree``.
         stage_timeout: Seconds allowed per SSH command or transfer.
+        discover_ip: After each boot, log in on the console, read the board's IP address
+            and point the ``ssh`` driver at it. A board on DHCP gets a new lease from time
+            to time, so the exporter's static ``NetworkService.address`` goes stale. Needs
+            the ``ssh`` binding; set False for a board with a fixed address.
+        ip_timeout: Seconds to wait for the board to get an address.
     """
 
     bindings = {
@@ -109,6 +114,8 @@ class BootVersalJTAG(Strategy):
     remote_kernel = attr.ib(default="Image")
     remote_device_tree = attr.ib(default="system.dtb")
     stage_timeout = attr.ib(default=180)
+    discover_ip = attr.ib(default=True)
+    ip_timeout = attr.ib(default=60)
     _staged = attr.ib(default=False, init=False)
 
     def __attrs_post_init__(self):
@@ -172,16 +179,51 @@ class BootVersalJTAG(Strategy):
             self.ssh.run_check(f"mv -f '{final}.new' '{final}'", timeout=self.stage_timeout)
         self.ssh.run_check("sync", timeout=self.stage_timeout)
 
+    def _refresh_ssh_address(self):
+        """Point the ssh driver at the address the booted board actually got.
+
+        The console is logged in only for the lookup and closed again, so the
+        next reset still starts from an open, not logged-in console.
+        """
+        if self.ssh is None or not self.discover_ip:
+            return
+        # A control master opened before a reboot is dead and may name an old address.
+        self.target.deactivate(self.ssh)
+        self._close_console()
+        self.target.activate(self.shell)
+        try:
+            deadline = time.monotonic() + self.ip_timeout
+            while True:
+                try:
+                    addresses = self.shell.get_ip_addresses()
+                except Exception as exc:  # no default route yet: DHCP still running
+                    addresses = []
+                    self.logger.debug(f"IP lookup failed: {exc}")
+                if addresses:
+                    break
+                if time.monotonic() >= deadline:
+                    raise StrategyError(f"board got no IP address within {self.ip_timeout}s")
+                time.sleep(2)
+        finally:
+            self._close_console()
+        address = str(addresses[0].ip)
+        self.logger.info(f"Board address {address} (was {self.ssh.networkservice.address})")
+        self.ssh.networkservice.address = address
+
     def _boot_and_stage(self):
         """Boot, install any staged files, and reboot into them; True when Linux is up."""
         if not self._boot_once():
             return False
+        self._refresh_ssh_address()
         if self._staged or not self._stage_files():
             return True
         self._stage_boot_files()
         self._staged = True
         self._close_console()
-        return self._boot_once()
+        if not self._boot_once():
+            return False
+        self._refresh_ssh_address()
+        return True
 
     def _enter_recovery(self):
         self.logger.warning("Parking the board in JTAG boot mode for recovery")
