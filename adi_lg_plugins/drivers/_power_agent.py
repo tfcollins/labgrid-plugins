@@ -8,7 +8,7 @@ from pathlib import Path
 from labgrid.resource.common import NetworkResource
 from labgrid.util.agentwrapper import AgentWrapper
 
-from ._remote import RemoteExecMixin, _resolvable_host
+from ._remote import RemoteExecMixin, _resolvable_host, proxy_blocks_direct_ssh
 
 _AGENT_NAME = "adi_power"
 _AGENT_PATH = Path(__file__).with_name("agents")
@@ -84,9 +84,7 @@ class ExporterPowerAgentMixin(RemoteExecMixin):
     def on_activate(self):
         host = self._power_exporter_host()
         if host is not None:
-            resource = self._remote_resource()
-            extra = getattr(resource, "extra", None) or {}
-            if isinstance(extra, dict) and extra.get("proxy_required"):
+            if proxy_blocks_direct_ssh(self._remote_resource(), host):
                 raise RuntimeError(
                     "exporter requires a proxy, but labgrid AgentWrapper needs direct SSH; "
                     "configure an SSH ProxyJump for the exporter host"

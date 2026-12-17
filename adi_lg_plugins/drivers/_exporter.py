@@ -9,7 +9,7 @@ from pathlib import Path
 
 from labgrid.util.agentwrapper import AgentWrapper
 
-from ._remote import RemoteExecMixin
+from ._remote import RemoteExecMixin, proxy_blocks_direct_ssh
 
 _AGENT_PATH = str(Path(__file__).resolve().parent.parent / "agents")
 
@@ -40,8 +40,7 @@ class ExporterAgentMixin:
     def _exporter_agent_activate(self):
         if not self._runs_on_exporter:
             return
-        extra = getattr(self._exporter_resource(), "extra", None) or {}
-        if isinstance(extra, dict) and extra.get("proxy_required"):
+        if proxy_blocks_direct_ssh(self._exporter_resource(), self._exporter_host):
             raise RuntimeError(
                 "exporter requires a proxy, but labgrid AgentWrapper needs direct SSH; "
                 "configure an SSH ProxyJump for the exporter host"

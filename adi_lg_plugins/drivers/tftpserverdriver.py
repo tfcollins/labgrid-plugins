@@ -12,7 +12,7 @@ from labgrid.util.agentwrapper import AgentWrapper
 from adi_lg_plugins.artifacts import ArtifactRef
 from adi_lg_plugins.resources.tftpserver import TFTPServerResource
 
-from ._remote import RemoteExecMixin
+from ._remote import RemoteExecMixin, proxy_blocks_direct_ssh
 from .agents.tftp import TFTPServer as SimpleTFTPServer
 
 __all__ = ["SimpleTFTPServer", "TFTPServerDriver"]
@@ -46,8 +46,7 @@ class TFTPServerDriver(RemoteExecMixin, Driver):
     def on_activate(self):
         if self.wrapper is not None:
             return
-        extra = getattr(self.resource, "extra", None) or {}
-        if isinstance(extra, dict) and extra.get("proxy_required"):
+        if proxy_blocks_direct_ssh(self.resource, self._exporter_host(self.resource)):
             raise RuntimeError(
                 "exporter requires a proxy, but labgrid AgentWrapper needs direct SSH; "
                 "configure an SSH ProxyJump for the exporter host"
