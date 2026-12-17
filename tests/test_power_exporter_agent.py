@@ -307,11 +307,13 @@ def test_other_power_backends_keep_existing_ssh_execution(monkeypatch):
     wrapper_type.assert_called_once_with("exporter.example.com")
 
 
-def test_proxy_required_fails_before_agent_creation():
+def test_proxy_required_for_a_different_host_fails_before_agent_creation():
+    # The device host is not the proxy, so reaching it would need a ProxyJump.
     driver = APCDriver.__new__(APCDriver)
     driver.APC_outlet = SimpleNamespace(
-        extra={"proxy": "isolated.example.com", "proxy_required": True}
+        extra={"proxy": "isolated.example.com", "proxy_required": True},
     )
+    driver._power_exporter_host = lambda: "dut.internal"
     driver._init_exporter_agent()
     with (
         patch("adi_lg_plugins.drivers._power_agent.AgentWrapper") as wrapper_type,
@@ -319,6 +321,25 @@ def test_proxy_required_fails_before_agent_creation():
     ):
         driver.on_activate()
     wrapper_type.assert_not_called()
+
+
+def test_proxy_required_with_the_proxy_as_exporter_host_uses_direct_ssh(monkeypatch):
+    # An exporter started with --isolated publishes proxy_required, but the proxy is
+    # the exporter host itself: direct SSH to it is how labgrid tunnels, so it works.
+    from adi_lg_plugins.drivers import _power_agent
+
+    monkeypatch.setattr(_power_agent, "_resolvable_host", lambda h: h)
+    monkeypatch.setattr("adi_lg_plugins.drivers._remote._resolvable_host", lambda h: h)
+    driver = APCDriver.__new__(APCDriver)
+    driver.APC_outlet = SimpleNamespace(
+        extra={"proxy": "isolated.example.com", "proxy_required": True}
+    )
+    driver._init_exporter_agent()
+    with patch.object(_power_agent, "create_power_agent") as create:
+        create.return_value = (object(), object())
+        driver.on_activate()
+    create.assert_called_once()
+    assert create.call_args.args[0] == "isolated.example.com"
 
 
 @pytest.mark.parametrize(

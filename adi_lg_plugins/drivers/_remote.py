@@ -22,9 +22,10 @@ exporter records its host only in ``resource.extra['proxy']`` (see
 exporter host is resolved as ``resource.host or resource.extra['proxy']``.
 
 Known limitation: file staging opens a *direct* ssh to the resolved host
-(matching the previous ``scp src host:dst`` behavior). Fully isolated
-exporters that require a ProxyJump (``extra['proxy_required']`` true) are not a
-target of this helper — that matches prior behavior.
+(matching the previous ``scp src host:dst`` behavior). An exporter started with
+``--isolated`` publishes ``extra['proxy_required']``; that is fine when the
+resolved host is the exporter itself (see :func:`proxy_blocks_direct_ssh`), but
+a host that needs a ProxyJump through the proxy is not a target of this helper.
 """
 
 import hashlib
@@ -64,6 +65,23 @@ def _resolvable_host(host: str) -> str:
             continue
     _RESOLVED_HOSTS[host] = resolved
     return resolved
+
+
+def proxy_blocks_direct_ssh(resource, host: str) -> bool:
+    """Whether ``host`` cannot be reached with a plain, direct SSH connection.
+
+    ``extra['proxy_required']`` means the resource's own ports are only reachable
+    through an SSH forward to ``extra['proxy']`` (an exporter started with
+    ``--isolated``). That does not stop direct SSH when ``host`` *is* that proxy:
+    SSH to the proxy is exactly how labgrid tunnels, so the exporter-host agents
+    work. Only a different ``host`` (a device behind the proxy) would need a
+    ProxyJump, which :class:`~labgrid.util.agentwrapper.AgentWrapper` cannot do.
+    """
+    extra = getattr(resource, "extra", None) or {}
+    if not (isinstance(extra, dict) and extra.get("proxy_required")):
+        return False
+    proxy = extra.get("proxy")
+    return not (isinstance(proxy, str) and proxy and _resolvable_host(proxy) == host)
 
 
 def _sha256_file(path: str) -> str:
