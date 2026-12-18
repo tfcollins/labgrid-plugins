@@ -70,7 +70,7 @@ def verify_ldap_password(settings: Settings, username: str, password: str) -> bo
 
         def bind(connection: Connection) -> None:
             connection.open()
-            if not use_ssl and not connection.start_tls():
+            if not use_ssl and not settings.ldap_allow_plaintext and not connection.start_tls():
                 raise LDAPUnavailable
             if not connection.bind():
                 raise LDAPUnavailable

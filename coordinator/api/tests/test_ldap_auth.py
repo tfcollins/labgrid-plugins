@@ -50,3 +50,18 @@ def test_failed_starttls_never_sends_password(monkeypatch):
         ldap.verify_ldap_password(cfg, "alice", "pw")
     search.bind.assert_not_called()
     search.unbind.assert_called_once()
+
+
+def test_plaintext_ldap_skips_starttls_only_when_allowed(monkeypatch):
+    search = Mock(response=[], entries=[SimpleNamespace(entry_dn="uid=alice,dc=example")])
+    user = Mock()
+    monkeypatch.setattr(ldap, "Connection", Mock(side_effect=[search, user]))
+    cfg = Settings(
+        ldap_url="ldap://directory.example",
+        ldap_base_dn="dc=example",
+        ldap_allow_plaintext=True,
+    )
+    assert ldap.verify_ldap_password(cfg, "alice", "pw")
+    search.start_tls.assert_not_called()
+    user.start_tls.assert_not_called()
+    user.bind.assert_called_once()
