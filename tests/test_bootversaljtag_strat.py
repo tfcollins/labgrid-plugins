@@ -301,3 +301,19 @@ def test_staging_uses_the_address_found_before_and_after_the_reboot(tmp_path):
     s.transition("booted")
     assert set(seen) == {"10.135.10.152"}  # staged over the first lease
     assert s.ssh.networkservice.address == "10.135.10.153"  # tests use the second
+
+
+def test_ssh_address_survives_a_poll_of_a_coordinator_resource():
+    # RemotePlaceManager.poll() re-applies every attribute from the resource's remote
+    # entry; a lookup result kept only on the resource would be overwritten at once.
+    from types import SimpleNamespace
+
+    s = _make_strategy()
+    s.ssh = MagicMock()
+    entry = SimpleNamespace(data={"params": {"address": "10.135.10.52", "username": "root"}})
+    s.ssh.networkservice = SimpleNamespace(address="10.135.10.52", _remote_entry=entry)
+    s.shell.get_ip_addresses.return_value = _iface("10.135.10.153/24")
+    s.transition("booted")
+    assert s.ssh.networkservice.address == "10.135.10.153"
+    assert entry.data["params"]["address"] == "10.135.10.153"
+    assert entry.data["params"]["username"] == "root"

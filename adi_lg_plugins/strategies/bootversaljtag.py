@@ -208,7 +208,21 @@ class BootVersalJTAG(Strategy):
             self._close_console()
         address = str(addresses[0].ip)
         self.logger.info(f"Board address {address} (was {self.ssh.networkservice.address})")
-        self.ssh.networkservice.address = address
+        self._set_ssh_address(address)
+
+    def _set_ssh_address(self, address):
+        """Make ``address`` stick as the ssh driver's target.
+
+        A resource that came from a coordinator is refreshed from its remote entry on every
+        poll of the place, which would put the exporter's static address straight back.
+        Update the entry too, so the lookup result survives the poll.
+        """
+        service = self.ssh.networkservice
+        service.address = address
+        entry = getattr(service, "_remote_entry", None)
+        params = getattr(entry, "data", {}).get("params") if entry is not None else None
+        if isinstance(params, dict):
+            params["address"] = address
 
     def _boot_and_stage(self):
         """Boot, install any staged files, and reboot into them; True when Linux is up."""
