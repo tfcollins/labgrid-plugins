@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     ldap_bind_dn: str | None = None
     ldap_bind_password: SecretStr | None = None
     ldap_ca_bundle: str | None = None
+    # Allow a plain ldap:// bind with no StartTLS. Only for a directory on a trusted
+    # network (for example lldap inside the cluster); the default requires TLS.
+    ldap_allow_plaintext: bool = False
 
     recordings_dir: str = "/data/recordings"
     recording_retention_days: int = 30

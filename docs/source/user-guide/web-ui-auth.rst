@@ -118,6 +118,10 @@ Set these variables on the coordinator API service and recreate the service.
    * - ``LG_LDAP_BIND_DN`` and ``LG_LDAP_BIND_PASSWORD``
      - Optional read-only search account credentials. Set both if the
        directory disallows anonymous search.
+   * - ``LG_LDAP_ALLOW_PLAINTEXT``
+     - Set to ``true`` to allow ``ldap://`` without StartTLS, for a directory on
+       a trusted network such as one inside the cluster. Defaults to ``false``,
+       which requires TLS.
    * - ``LG_LDAP_CA_BUNDLE``
      - Optional PEM CA bundle path inside the API container. Mount the file
        read-only for a private directory CA. Otherwise the system trust store
