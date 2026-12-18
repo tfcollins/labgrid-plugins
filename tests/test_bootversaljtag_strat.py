@@ -234,3 +234,70 @@ def test_decimal_register_output_is_rejected_not_misread():
     d = _driver(stdout="READBACK=256\n")
     with pytest.raises(ExecutionError):
         d.set_versal_boot_mode.__wrapped__(d, "jtag")
+
+
+# ---- board address discovery ---------------------------------------------------
+
+
+def _iface(addr):
+    import ipaddress
+
+    return [ipaddress.ip_interface(addr)]
+
+
+def test_ssh_address_follows_the_dhcp_lease_after_boot():
+    s = _make_strategy()
+    s.ssh = MagicMock()
+    s.ssh.networkservice.address = "10.135.10.52"
+    s.shell.get_ip_addresses.return_value = _iface("10.135.10.152/24")
+    s.transition("booted")
+    assert s.ssh.networkservice.address == "10.135.10.152"
+    # The console is logged in for the lookup only, then closed for the next reset.
+    assert s.shell.bypass_login is False
+    s.target.deactivate.assert_any_call(s.ssh)
+
+
+def test_discover_ip_can_be_turned_off_for_fixed_addresses():
+    s = _make_strategy(discover_ip=False)
+    s.ssh = MagicMock()
+    s.ssh.networkservice.address = "10.135.10.52"
+    s.transition("booted")
+    s.shell.get_ip_addresses.assert_not_called()
+    assert s.ssh.networkservice.address == "10.135.10.52"
+
+
+def test_no_address_lookup_without_an_ssh_binding():
+    s = _make_strategy()
+    s.transition("booted")
+    s.shell.get_ip_addresses.assert_not_called()
+
+
+def test_address_lookup_waits_for_dhcp():
+    s = _make_strategy()
+    s.ssh = MagicMock()
+    s.shell.get_ip_addresses.side_effect = [
+        ExecutionError("no default route"),
+        [],
+        _iface("10.135.10.7/24"),
+    ]
+    s.transition("booted")
+    assert s.ssh.networkservice.address == "10.135.10.7"
+
+
+def test_board_without_an_address_fails_the_boot_attempt(monkeypatch):
+    s = _make_strategy(ip_timeout=0, boot_retries=0)
+    s.ssh = MagicMock()
+    s.shell.get_ip_addresses.return_value = []
+    with pytest.raises(StrategyError, match="no IP address"):
+        s.transition("booted")
+
+
+def test_staging_uses_the_address_found_before_and_after_the_reboot(tmp_path):
+    s, _ = _staging_strategy(tmp_path)
+    s.ssh.networkservice.address = "10.135.10.52"
+    seen = []
+    s.shell.get_ip_addresses.side_effect = [_iface("10.135.10.152/24"), _iface("10.135.10.153/24")]
+    s.ssh.put.side_effect = lambda *a, **k: seen.append(s.ssh.networkservice.address)
+    s.transition("booted")
+    assert set(seen) == {"10.135.10.152"}  # staged over the first lease
+    assert s.ssh.networkservice.address == "10.135.10.153"  # tests use the second
