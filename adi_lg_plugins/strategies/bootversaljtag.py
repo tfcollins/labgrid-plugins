@@ -44,6 +44,7 @@ class Status(enum.Enum):
         booted: The configured boot mode was requested and Linux reached its marker.
         shell: Interactive shell on the console.
         recovery: Board is parked in JTAG boot mode, waiting for a JTAG client.
+        soft_off: Alias of ``powered_off`` used by test teardown to release the board.
     """
 
     unknown = 0
@@ -52,6 +53,7 @@ class Status(enum.Enum):
     booted = 3
     shell = 4
     recovery = 5
+    soft_off = 6
 
 
 @target_factory.reg_driver
@@ -265,7 +267,7 @@ class BootVersalJTAG(Strategy):
             step.skip("nothing to do")
             return
 
-        elif status == Status.powered_off:
+        elif status in (Status.powered_off, Status.soft_off):
             if self.status in (Status.booted, Status.shell):
                 self._close_console()
             self.target.activate(self.power)

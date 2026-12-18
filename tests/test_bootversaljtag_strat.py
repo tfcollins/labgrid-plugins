@@ -317,3 +317,12 @@ def test_ssh_address_survives_a_poll_of_a_coordinator_resource():
     assert s.ssh.networkservice.address == "10.135.10.153"
     assert entry.data["params"]["address"] == "10.135.10.153"
     assert entry.data["params"]["username"] == "root"
+
+
+def test_soft_off_powers_the_board_down_like_powered_off():
+    s = _make_strategy()
+    s.transition("shell")
+    s.power.off.reset_mock()
+    s.transition("soft_off")
+    s.power.off.assert_called_once_with()
+    assert s.status == Status.soft_off
