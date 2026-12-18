@@ -71,6 +71,37 @@ def test_login_raises_on_bad_credentials(monkeypatch):
         coord_mod.login("coord:8000", "admin", "wrong")
 
 
+def test_login_401_says_which_credentials_to_use(monkeypatch):
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(coord_mod.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="(?s)LG_API_USERNAME.*OIDC"):
+        coord_mod.login("coord:8000", "admin", "wrong")
+
+
+def test_login_refused_on_default_port_points_at_lg_api(monkeypatch):
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+    monkeypatch.delenv("LG_API", raising=False)
+    monkeypatch.delenv("ADI_LG_API", raising=False)
+    monkeypatch.setattr(coord_mod.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="(?s)cannot reach .*Connection refused.*LG_API"):
+        coord_mod.login("coord:8000", "admin", "x")
+
+
+def test_login_untrusted_certificate_points_at_ssl_cert_file(monkeypatch):
+    import ssl
+
+    def fake_urlopen(req, timeout=None):
+        raise urllib.error.URLError(ssl.SSLCertVerificationError("self-signed certificate"))
+
+    monkeypatch.setattr(coord_mod.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(RuntimeError, match="SSL_CERT_FILE"):
+        coord_mod.login("https://coord", "admin", "x")
+
+
 def test_create_place_posts_name_with_cookie(monkeypatch):
     captured = {}
 
