@@ -32,8 +32,8 @@ The places page provides full place management:
 - **Table view**: Name, tags, match count, acquired by, and action buttons
 - **Expandable rows**: Click a row to see full match patterns, acquired
   resources, aliases, and comments
-- **Actions**: Acquire/Release toggle, delete; admins can force release a place
-  held by someone else
+- **Actions**: Acquire, Release for your own hold, delete; admins can force
+  release a place held by someone else
 - **Create Place**: Modal dialog for creating new places
 
 .. image:: /_static/screenshots/places.png
@@ -77,14 +77,24 @@ is timed from the coordinator's last change to it, which is the moment it was
 acquired unless its tags, comment or matches were edited since.
 
 Admins also get a **Force release** button on a held place (on its detail page
-and in the Places table) to release it at once, whoever holds it.
+and in the Places table) to release it at once, whoever holds it. The request
+names the holder the admin confirmed; if the place changed hands in the
+meantime it is refused rather than releasing the new holder.
+
+A plain **Release** only works for the dashboard user who acquired the place.
+Everyone else, admins included, has to use Force release, and a place held from
+outside the dashboard (a CI runner, ``labgrid-client``) can only be released
+that way. The same holder check applies to automatic releases: a place that was
+released and acquired again just as its limit ran out is a new hold with a new
+clock, and is left alone.
 
 Both kinds of release are recorded in the :ref:`event log <dashboard-event-log>`:
 ``place_auto_released`` with the holder, the time held and the limit, and
 ``place_force_released`` with the admin who did it.
 
 The starting default comes from ``LG_PLACE_MAX_HOLD_SECONDS`` (``28800``;
-``0`` turns the limit off). Once an admin saves a default in the dashboard,
+``0`` turns the limit off). It takes the same values as the dashboard, and the
+API refuses to start with anything else. Once an admin saves a default in the dashboard,
 the saved value is used instead.
 
 Resources Page

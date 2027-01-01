@@ -79,6 +79,11 @@ export interface HealthStatus {
   coordinator_address: string;
 }
 
+export interface ReleaseOptions {
+  force?: boolean;
+  expectedHolder?: string;
+}
+
 export interface RecoverOptions {
   state?: "sd_flash_done" | "sd_boot_verified";
   release?: string;
@@ -151,9 +156,18 @@ export const api = {
     request(`/places/${name}`, { method: "DELETE" }),
   acquirePlace: (name: string) =>
     request(`/places/${name}/acquire`, { method: "POST" }),
-  /** force: admin-only; releases a place held by anyone, including CI or CLI clients. */
-  releasePlace: (name: string, force = false) =>
-    request(`/places/${name}/release${force ? "?force=true" : ""}`, { method: "POST" }),
+  /**
+   * Without options, releases the caller's own dashboard hold.
+   * force: admin-only; releases a place held by anyone, including CI or CLI clients.
+   * expectedHolder: with force, refuse (409) unless that holder still has the place.
+   */
+  releasePlace: (name: string, options: ReleaseOptions = {}) => {
+    const params = new URLSearchParams();
+    if (options.force) params.set("force", "true");
+    if (options.force && options.expectedHolder) params.set("expected_holder", options.expectedHolder);
+    const qs = params.toString();
+    return request(`/places/${name}/release${qs ? `?${qs}` : ""}`, { method: "POST" });
+  },
   getPlaceTimeouts: () => request<PlaceTimeouts>("/place-timeouts"),
   setDefaultPlaceTimeout: (seconds: number) =>
     request<PlaceTimeouts>("/place-timeouts/default", {

@@ -101,7 +101,9 @@ export default function PlaceDetail() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["place", name] }),
   });
   const forceReleaseM = useMutation({
-    mutationFn: () => api.releasePlace(name, true),
+    // Name the holder the admin confirmed, so a place that changed hands since
+    // the page last refreshed is refused instead of released.
+    mutationFn: (expectedHolder: string) => api.releasePlace(name, { force: true, expectedHolder }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["place", name] });
       qc.invalidateQueries({ queryKey: ["places"] });
@@ -224,7 +226,7 @@ export default function PlaceDetail() {
           `Anything they are running on the board loses it.`,
       )
     ) {
-      forceReleaseM.mutate();
+      forceReleaseM.mutate(holder!);
     }
   };
   const canEdit = user != null && (owner == null || isOwner || user.role === "admin");

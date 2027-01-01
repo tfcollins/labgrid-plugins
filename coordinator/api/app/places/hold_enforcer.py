@@ -8,7 +8,7 @@ import time
 from typing import Any
 
 from .hold_limits import PlaceHoldLimitStore, format_duration
-from .release import force_release_place
+from .release import release_hold
 from .store import PlaceAcquisitionStore
 
 logger = logging.getLogger(__name__)
@@ -21,14 +21,12 @@ class PlaceHoldEnforcer:
         limits: PlaceHoldLimitStore,
         place_store: PlaceAcquisitionStore,
         *,
-        api_name: str,
         recorder: Any | None = None,
         check_interval: float = 60.0,
     ):
         self.client = client
         self.limits = limits
         self.place_store = place_store
-        self.api_name = api_name
         self.recorder = recorder
         self.check_interval = check_interval
         self._task: asyncio.Task | None = None
@@ -78,12 +76,27 @@ class PlaceHoldEnforcer:
             holder = place.acquired
             detail = f"held {format_duration(held)}, limit {format_duration(limit)}"
             try:
-                await force_release_place(
-                    self.client, self.place_store, place.name, api_name=self.api_name
+                # The decision above is from a snapshot. Release only the hold
+                # that was judged: a place released and acquired again since
+                # then, by anyone, is a new hold with a new clock.
+                was_released = await release_hold(
+                    self.client,
+                    self.place_store,
+                    place.name,
+                    holder=holder,
+                    acquired_at=place.acquired_at,
                 )
             except Exception as e:
                 logger.warning(
                     "Auto-release of '%s' (%s by %s) failed: %s", place.name, detail, holder, e
+                )
+                continue
+            if not was_released:
+                logger.info(
+                    "Place '%s' (%s by %s) was released before its auto-release",
+                    place.name,
+                    detail,
+                    holder,
                 )
                 continue
             logger.warning("Auto-released place '%s': %s by %s", place.name, detail, holder)

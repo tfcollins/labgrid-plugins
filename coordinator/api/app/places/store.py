@@ -75,9 +75,15 @@ class PlaceAcquisitionStore:
             await conn.execute("DELETE FROM place_acquisitions WHERE place_name = ?", (place_name,))
             await conn.commit()
 
-    async def force_release(self, place_name: str) -> None:
+    async def force_release(self, place_name: str, *, acquired_before: float | None = None) -> None:
+        """Drop the ownership record; with *acquired_before*, only one that old or older."""
+        sql = "DELETE FROM place_acquisitions WHERE place_name = ?"
+        params: tuple = (place_name,)
+        if acquired_before is not None:
+            sql += " AND acquired_at <= ?"
+            params += (acquired_before,)
         async with aiosqlite.connect(self.db_path) as conn:
-            await conn.execute("DELETE FROM place_acquisitions WHERE place_name = ?", (place_name,))
+            await conn.execute(sql, params)
             await conn.commit()
 
     async def get(self, place_name: str) -> Acquisition | None:

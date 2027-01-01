@@ -19,7 +19,7 @@ from ..models import (
 )
 from ..netbox import PlaceNetBoxResponse
 from ..places.hold_limits import PlaceHoldLimitStore, validate_hold_seconds
-from ..places.release import force_release_place
+from ..places.release import is_api_identity, release_hold
 from ..places.store import PlaceAcquisitionStore
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,9 @@ def _checked_hold_seconds(seconds: int) -> int:
 
 async def _hydrate_owner(request: Request, p):
     acq = await _place_store(request).get(p.name)
-    if acq is None:
+    # An ownership record only means something while the dashboard's own
+    # session holds the labgrid lock; otherwise it is a leftover.
+    if acq is None or not is_api_identity(p.acquired, settings.api_name):
         p.acquired_username = None
     else:
         u = await request.app.state.auth_store.get_user_by_id(acq.user_id)
@@ -120,36 +122,65 @@ async def release_place(
     request: Request,
     user: User = Depends(current_user),
     force: bool = False,
+    expected_holder: str | None = None,
 ):
+    """Release a place.
+
+    Without ``force`` only the dashboard user who acquired the place may release
+    it. With ``force`` an admin releases it for any holder; ``expected_holder``
+    makes that conditional on who the admin saw holding it.
+    """
     place_store = _place_store(request)
     client = _get_client(request)
 
     if force and user.role != "admin":
         raise HTTPException(status_code=403, detail="force release requires admin")
-    if not force:
-        try:
+    place = client.get_place(name)
+    if place is None:
+        raise HTTPException(status_code=404, detail=f"Place '{name}' not found")
+    holder = place.acquired
+    owner = await place_store.get(name)
+
+    if force:
+        if not holder:
+            # Nothing to release on labgrid; drop a leftover ownership record.
+            await place_store.force_release(name)
+            raise HTTPException(status_code=409, detail=f"place '{name}' is not acquired")
+        if expected_holder is not None and holder != expected_holder:
+            raise HTTPException(
+                status_code=409,
+                detail=f"place '{name}' is now held by {holder}, not {expected_holder}",
+            )
+    else:
+        # labgrid releases a place for whoever asks, so ownership is decided
+        # here: only the dashboard user on record may release.
+        if owner is None and not holder:
+            raise HTTPException(status_code=409, detail=f"place '{name}' is not acquired")
+        if owner is None or owner.user_id != user.id:
+            raise HTTPException(status_code=403, detail="not the owner")
+        if not is_api_identity(holder, settings.api_name):
+            # The record is stale: the dashboard's lock is gone and the place
+            # is free or held by someone else. Clear the record, touch nothing.
             await place_store.release(name, user_id=user.id)
-        except PermissionError as e:
-            raise HTTPException(status_code=403, detail="not the owner") from e
+            return {"released": name}
 
     try:
-        if force:
-            holder = await force_release_place(
-                client, place_store, name, api_name=settings.api_name
-            )
-        else:
-            # The API's own gRPC session holds the lock; labgrid checks that
-            # session, so no fromuser is needed.
-            await client.release_place(name)
+        released = await release_hold(
+            client,
+            place_store,
+            name,
+            holder=holder,
+            acquired_at=place.acquired_at if force else None,
+        )
     except Exception as e:
         # Don't lie to the caller about success: surface the failure so they
-        # can retry or escalate. The DB row is already gone, so this is a
-        # divergence the user needs to know about.
+        # can retry or escalate. The ownership record is kept.
         logger.warning("labgrid release failed for %s: %s", name, e)
+        raise HTTPException(status_code=502, detail=f"labgrid release failed: {e}") from e
+    if not released:
         raise HTTPException(
-            status_code=502,
-            detail=f"DB record cleared but labgrid release failed: {e}",
-        ) from e
+            status_code=409, detail=f"place '{name}' changed hands before it could be released"
+        )
 
     if force:
         recorder = getattr(request.app.state, "recorder", None)
@@ -158,7 +189,7 @@ async def release_place(
                 "place_force_released",
                 place_name=name,
                 user=user.username,
-                details=f"was held by {holder}" if holder else None,
+                details=f"was held by {holder}",
             )
     return {"released": name}
 

@@ -133,7 +133,12 @@ describe("PlaceDetail", () => {
     fireEvent.click(button);
     expect(api.releasePlace).not.toHaveBeenCalled();
     fireEvent.click(button);
-    await waitFor(() => expect(api.releasePlace).toHaveBeenCalledWith("vcu118-lab1", true));
+    await waitFor(() =>
+      expect(api.releasePlace).toHaveBeenCalledWith("vcu118-lab1", {
+        force: true,
+        expectedHolder: "ci-host/runner",
+      }),
+    );
     expect(confirm.mock.calls[0][0]).toContain("ci-host/runner");
     confirm.mockRestore();
   });
