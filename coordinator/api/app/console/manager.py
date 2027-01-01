@@ -46,9 +46,16 @@ class ConsoleManager:
     def get(self, place: str, resource: str) -> ConsoleSession | None:
         return self._sessions.get((place, resource))
 
-    async def drop(self, place: str, resource: str) -> None:
+    async def drop(self, place: str, resource: str, *, only: ConsoleSession | None = None) -> None:
+        """Close and forget the session of *place*/*resource*.
+
+        With *only*, do so just when that is still the registered session; a
+        newer one that took its place is left alone.
+        """
         key = (place, resource)
         async with self._lock:
+            if only is not None and self._sessions.get(key) is not only:
+                return
             t = self._grace_tasks.pop(key, None)
             if t is not None and not t.done():
                 t.cancel()

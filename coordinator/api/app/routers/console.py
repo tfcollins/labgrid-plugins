@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import time
+from fnmatch import fnmatchcase
 
 import aiosqlite
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -31,9 +32,48 @@ HOLD_CHECK_INTERVAL = 2.0
 # How long a console stays open while the hold cannot be checked (the API is
 # reconnecting to the coordinator) before it is closed anyway.
 HOLD_UNKNOWN_GRACE = 30.0
-# Recorded as a recording's end reason, and sent as the websocket close code.
+# Why a session was closed early; stored as its recording's end reason.
 HOLD_ENDED = "hold_ended"
+HOLD_UNVERIFIED = "hold_unverified"
 WS_FORBIDDEN = 4403
+WS_TRY_AGAIN_LATER = 1013
+SERIAL_CLS = "NetworkSerialPort"
+
+
+def _renamed(place, resource) -> str | None:
+    """The name *place* gives *resource* through a match's rename, if any."""
+    for m in place.matches:
+        if (
+            m.rename
+            and fnmatchcase(resource.exporter, m.exporter)
+            and fnmatchcase(resource.group, m.group)
+            and fnmatchcase(resource.cls, m.cls)
+            and (m.name is None or fnmatchcase(resource.name, m.name))
+        ):
+            return m.rename
+    return None
+
+
+def serial_port_of(coord, place_name: str, resource_name: str):
+    """The serial port *resource_name* that *place_name* has acquired, or None.
+
+    labgrid marks each resource with the place that acquired it, and a resource
+    is acquired by one place at a time. That mark is what ties a port to the
+    hold being checked: matching the name alone, or the place's match patterns
+    (which any user may edit, and which do not acquire anything), would hand
+    out the port of a board that someone else holds.
+    """
+    place = coord.get_place(place_name)
+    if place is None:
+        return None
+    mine = [r for r in coord.get_resources() if r.acquired == place_name and r.cls == SERIAL_CLS]
+    for r in mine:
+        if _renamed(place, r) == resource_name:
+            return r
+    for r in mine:
+        if r.name == resource_name:
+            return r
+    return None
 
 
 async def _close_when_hold_ends(app, session, place_name: str, token: HoldToken) -> None:
@@ -45,7 +85,8 @@ async def _close_when_hold_ends(app, session, place_name: str, token: HoldToken)
     """
     unknown_since: float | None = None
     while not session.is_closed:
-        await asyncio.sleep(HOLD_CHECK_INTERVAL)
+        # The first check comes right away: the hold may have ended between
+        # the check at the door and the session being attached.
         try:
             state, _ = await hold_state(
                 _store(app), app.state.coordinator, settings.api_name, place_name, token=token
@@ -55,15 +96,19 @@ async def _close_when_hold_ends(app, session, place_name: str, token: HoldToken)
             state = HoldState.UNKNOWN
         if state is HoldState.VALID:
             unknown_since = None
-            continue
-        if state is HoldState.UNKNOWN:
+        elif state is HoldState.ENDED:
+            logger.info("Closing the console of '%s': its hold has ended", place_name)
+            session.drop_reason = HOLD_ENDED
+            await session.close()
+            return
+        else:
             unknown_since = unknown_since or time.monotonic()
-            if time.monotonic() - unknown_since < HOLD_UNKNOWN_GRACE:
-                continue
-        logger.info("Closing the console of '%s': its hold %s", place_name, state.value)
-        session.drop_reason = HOLD_ENDED
-        await session.close()
-        return
+            if time.monotonic() - unknown_since >= HOLD_UNKNOWN_GRACE:
+                logger.info("Closing the console of '%s': its hold cannot be checked", place_name)
+                session.drop_reason = HOLD_UNVERIFIED
+                await session.close()
+                return
+        await asyncio.sleep(HOLD_CHECK_INTERVAL)
 
 
 @router.websocket("/places/{place_name}/resources/{resource_name}/console")
@@ -85,16 +130,10 @@ async def console_ws(websocket: WebSocket, place_name: str, resource_name: str):
         await websocket.close(code=WS_FORBIDDEN)
         return
 
-    resource = None
-    if hasattr(coord, "get_resource"):
-        resource = coord.get_resource(place_name, resource_name)
+    # ...and the port must be one that place has acquired.
+    resource = serial_port_of(coord, place_name, resource_name)
     if resource is None:
-        for r in coord.get_resources():
-            if r.name == resource_name:
-                resource = r
-                break
-    if resource is None or resource.cls != "NetworkSerialPort":
-        await websocket.close(code=1011)
+        await websocket.close(code=WS_FORBIDDEN)
         return
 
     host = resource.params.get("host")
@@ -110,7 +149,7 @@ async def console_ws(websocket: WebSocket, place_name: str, resource_name: str):
     stale = mgr.get(place_name, resource_name)
     if stale is not None and not stale.is_closed and stale.hold != token:
         stale.drop_reason = HOLD_ENDED
-        await mgr.drop(place_name, resource_name)
+        await mgr.drop(place_name, resource_name, only=stale)
 
     rec_store = getattr(websocket.app.state, "recording_store", None)
     existing = mgr.get(place_name, resource_name)
@@ -165,20 +204,26 @@ async def console_ws(websocket: WebSocket, place_name: str, resource_name: str):
         logger.warning("console run error: %s", e)
     finally:
         watch.cancel()
-        # By now the place's console may belong to a session of a later hold;
-        # that one is not this handler's to close or to put on a timer.
-        current = mgr.get(place_name, resource_name)
         if session.drop_reason == HOLD_ENDED:
-            if current is session:
-                # Finish the recording now rather than after a grace period.
-                await mgr.drop(place_name, resource_name)
-            try:
-                await websocket.close(code=WS_FORBIDDEN)
-            except Exception:
-                pass  # already gone
-            # No grace timer: it exists to give up the place once the console
-            # has been closed for a while, and this hold is over or unknown.
-        elif current is None or current is session:
-            # Tie the timer to this user's hold: by the time it fires the place
-            # may have been released and acquired by someone else.
-            mgr.arm_grace(place_name, resource_name, hold=token)
+            # Finish the recording now rather than after a grace period. By
+            # now the place's console may belong to a session of a later hold;
+            # `only` leaves that one alone. No grace timer either: it exists to
+            # give up the place once the console has been closed for a while,
+            # and this hold is over.
+            await mgr.drop(place_name, resource_name, only=session)
+            await _close(websocket, WS_FORBIDDEN)
+        else:
+            if session.drop_reason == HOLD_UNVERIFIED:
+                await _close(websocket, WS_TRY_AGAIN_LATER)
+            current = mgr.get(place_name, resource_name)
+            if current is None or current is session:
+                # Tie the timer to this user's hold: by the time it fires the
+                # place may have been released and acquired by someone else.
+                mgr.arm_grace(place_name, resource_name, hold=token)
+
+
+async def _close(websocket: WebSocket, code: int) -> None:
+    try:
+        await websocket.close(code=code)
+    except Exception:
+        pass  # the client is already gone

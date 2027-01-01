@@ -37,6 +37,8 @@ async def hold_state(
 
     *user_id* asks for a hold owned by that user; *token* for that very hold.
     """
+    if user_id is None and token is None:
+        raise ValueError("hold_state needs the user or the hold to check for")
     record = await place_store.get(place_name)
     if record is None:
         return HoldState.ENDED, None

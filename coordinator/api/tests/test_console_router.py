@@ -62,7 +62,7 @@ def echo_server():
 
 
 @pytest.fixture
-def console_app(tmp_path, echo_server, mock_client_with_data):
+def console_app(tmp_path, echo_server, mock_client_with_data, monkeypatch):
     from app.config import settings as _cfg
     from app.main import app, make_on_session_dropped
 
@@ -76,8 +76,7 @@ def console_app(tmp_path, echo_server, mock_client_with_data):
     cmgr = ConsoleManager(grace_seconds=0.2)
     from app.routers import console as console_router
 
-    _orig_interval = console_router.HOLD_CHECK_INTERVAL
-    console_router.HOLD_CHECK_INTERVAL = 0.05
+    monkeypatch.setattr(console_router, "HOLD_CHECK_INTERVAL", 0.05)
     cmgr.on_session_dropped = make_on_session_dropped(rec_store)
 
     # Point recordings_dir at a writable tmp location
@@ -94,6 +93,8 @@ def console_app(tmp_path, echo_server, mock_client_with_data):
             name="NetworkSerialPort",
             params={"host": host, "port": port},
             avail=True,
+            # labgrid marks a resource with the place that acquired it.
+            acquired="vcu118-lab1",
         )
     )
     # Ensure the place's match covers cls="*" (already does in fixture).
@@ -125,7 +126,6 @@ def console_app(tmp_path, echo_server, mock_client_with_data):
         yield c
     app.router.lifespan_context = original
     _cfg.recordings_dir = _orig_recordings_dir
-    console_router.HOLD_CHECK_INTERVAL = _orig_interval
     loop.run_until_complete(cmgr.shutdown())
     loop.run_until_complete(rec.stop())
     loop.close()
@@ -244,6 +244,36 @@ def _wait_until(condition, seconds=3.0):
     return condition()
 
 
+def _expect_close(ws, code=None, seconds=5.0):
+    """The server closes *ws*; fail (rather than hang) if it does not."""
+    result = {}
+
+    def receive():
+        try:
+            result["data"] = ws.receive_bytes()
+        except WebSocketDisconnect as e:
+            result["closed"] = e
+        except Exception as e:  # pragma: no cover - reported below
+            result["error"] = e
+
+    t = threading.Thread(target=receive, daemon=True)
+    t.start()
+    t.join(seconds)
+    if "closed" not in result:
+        pytest.fail(f"the console was not closed within {seconds}s: {result or 'still open'}")
+    if code is not None:
+        assert result["closed"].code == code
+    return result["closed"]
+
+
+def _refused(c, url):
+    """Opening *url* is refused with the "forbidden" code."""
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with c.websocket_connect(url):
+            pass
+    assert refused.value.code == 4403
+
+
 def _session_closed(c):
     session = c.cmgr.get(PLACE, "NetworkSerialPort")
     return session is None or session.is_closed
@@ -265,9 +295,7 @@ def test_leftover_record_does_not_open_the_console(console_app, holder):
     c.loop.run_until_complete(c.acq_store.acquire(PLACE, _user(c, "alice").id))
     _place(c).acquired = holder
 
-    with pytest.raises(WebSocketDisconnect):
-        with c.websocket_connect(URL):
-            pass
+    _refused(c, URL)
     assert c.cmgr.get(PLACE, "NetworkSerialPort") is None
     assert c.loop.run_until_complete(c.rec_store.list()) == []
 
@@ -278,9 +306,7 @@ def test_console_is_refused_while_the_place_cannot_be_checked(console_app):
     c.login("alice")
     _dashboard_hold(c, "alice")
     c.app.state.coordinator._connected = False
-    with pytest.raises(WebSocketDisconnect):
-        with c.websocket_connect(URL):
-            pass
+    _refused(c, URL)
 
 
 def test_another_user_s_hold_does_not_open_the_console(console_app):
@@ -289,9 +315,7 @@ def test_another_user_s_hold_does_not_open_the_console(console_app):
     _dashboard_hold(c, "alice")
     c.post("/api/auth/logout")
     c.login("rooty", role="admin")
-    with pytest.raises(WebSocketDisconnect):
-        with c.websocket_connect(URL):
-            pass
+    _refused(c, URL)
 
 
 @pytest.mark.parametrize("new_holder", ["ci-host/runner", None], ids=["taken by CI", "released"])
@@ -303,9 +327,7 @@ def test_open_console_is_closed_when_the_hold_ends(console_app, new_holder):
     with c.websocket_connect(URL) as ws:
         assert b"hello" in _echo(ws, b"hello")
         _end_hold(c, new_holder=new_holder)
-        with pytest.raises(WebSocketDisconnect) as closed:
-            ws.receive_bytes()
-        assert closed.value.code == 4403
+        _expect_close(ws, code=4403)
     assert _session_closed(c)
     # The recording ends with the hold, and says why.
     (recording,) = c.loop.run_until_complete(c.rec_store.list())
@@ -329,8 +351,7 @@ def test_open_console_is_closed_when_the_next_dashboard_user_holds_the_place(con
         _echo(ws, b"hello")
         c.loop.run_until_complete(c.acq_store.force_release(PLACE))
         c.loop.run_until_complete(c.acq_store.acquire(PLACE, bob.id))
-        with pytest.raises(WebSocketDisconnect):
-            ws.receive_bytes()
+        _expect_close(ws, code=4403)
 
 
 def test_open_console_survives_while_its_hold_lasts(console_app):
@@ -364,11 +385,17 @@ def test_open_console_rides_out_a_short_coordinator_reconnect(console_app, monke
         time.sleep(0.2)
         assert b"back" in _echo(ws, b"back")
 
-        # ...but not an outage without end.
+        # ...but not an outage without end. The hold itself may be fine, so
+        # the client is told to try again rather than that it is forbidden.
         monkeypatch.setattr(console_router, "HOLD_UNKNOWN_GRACE", 0.2)
         c.app.state.coordinator._connected = False
-        with pytest.raises(WebSocketDisconnect):
-            ws.receive_bytes()
+        _expect_close(ws, code=1013)
+    (recording,) = c.loop.run_until_complete(c.rec_store.list())
+    assert _wait_until(
+        lambda: c.loop.run_until_complete(c.rec_store.get(recording.id)).ended_at is not None
+    )
+    reason = c.loop.run_until_complete(c.rec_store.get(recording.id)).terminated_reason
+    assert reason == "hold_unverified"
 
 
 def test_next_holder_gets_a_console_session_and_recording_of_their_own(console_app):
@@ -416,8 +443,7 @@ def test_next_holder_connecting_at_once_replaces_the_old_session(console_app, mo
         _dashboard_hold(c, "bob")
         with c.websocket_connect(URL) as bob_ws:
             # alice is cut off, not left sharing the port with bob.
-            with pytest.raises(WebSocketDisconnect):
-                alice_ws.receive_bytes()
+            _expect_close(alice_ws, code=4403)
             assert alice_session.is_closed
             bob_session = c.cmgr.get(PLACE, "NetworkSerialPort")
             assert bob_session is not alice_session
@@ -435,3 +461,75 @@ def test_next_holder_connecting_at_once_replaces_the_old_session(console_app, mo
     by_user = {r.user_id: open(r.file_path, "rb").read() for r in recordings}
     assert set(by_user) == {alice.id, bob.id}
     assert b"bob-secret" not in by_user[alice.id]
+
+
+# --- the serial port has to belong to the place that is held -----------------
+
+OTHER = "rpi-lab1"
+OTHER_URL = f"/api/places/{OTHER}/resources/NetworkSerialPort/console"
+
+
+@pytest.mark.parametrize("with_match", [False, True], ids=["no match", "match added"])
+def test_hold_on_one_place_does_not_open_another_place_s_serial_port(console_app, with_match):
+    """The port in this fixture is acquired by vcu118-lab1, which a CI job holds."""
+    from app.models import ResourceMatchModel
+
+    c = console_app
+    c.login("mallory")
+    _place(c).acquired = "ci-host/runner"
+    other = c.app.state.coordinator._places[OTHER]
+    c.loop.run_until_complete(c.acq_store.acquire(OTHER, _user(c, "mallory").id))
+    _dashboard_holds_the_place(c, OTHER)
+    if with_match:
+        other.matches = [ResourceMatchModel(exporter="lab1-host", group="VCU118_AD9081", cls="*")]
+
+    _refused(c, OTHER_URL)
+    assert c.cmgr.get(OTHER, "NetworkSerialPort") is None
+    assert c.loop.run_until_complete(c.rec_store.list()) == []
+
+
+def test_port_the_place_has_not_acquired_is_refused_even_when_it_matches(console_app):
+    """Match patterns can be edited by anyone and acquire nothing."""
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    c.app.state.coordinator._resources[-1].acquired = None
+    _refused(c, URL)
+
+
+def test_repeated_acquire_by_the_holder_keeps_the_console_open(console_app):
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    with c.websocket_connect(URL) as ws:
+        import time
+
+        _echo(ws, b"hello")
+        assert c.post(f"/api/places/{PLACE}/acquire").status_code == 200
+        time.sleep(0.3)
+        assert b"same-hold" in _echo(ws, b"same-hold")
+
+
+def test_hold_that_ended_while_the_console_was_being_attached_is_noticed_at_once(
+    console_app, monkeypatch
+):
+    """The first check after attaching does not wait for the check interval."""
+    from app.console.hold import HoldState
+    from app.routers import console as console_router
+
+    monkeypatch.setattr(console_router, "HOLD_CHECK_INTERVAL", 30)
+    real = console_router.hold_state
+    calls = []
+
+    async def ended_after_the_door(*args, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return await real(*args, **kwargs)
+        return HoldState.ENDED, None
+
+    monkeypatch.setattr(console_router, "hold_state", ended_after_the_door)
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    with c.websocket_connect(URL) as ws:
+        _expect_close(ws, code=4403, seconds=3)
