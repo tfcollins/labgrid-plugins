@@ -214,6 +214,12 @@ def test_acquire_refused_by_labgrid_leaves_no_ownership_record(authed_lifespan_c
     assert c.post("/api/places/rpi-lab1/release").status_code == 403
 
 
+def _record(c, name):
+    import asyncio
+
+    return asyncio.run(c.app.state.place_acq_store.get(name))
+
+
 def test_acquire_that_never_answers_fails_and_does_not_block_the_place(
     authed_lifespan_client, monkeypatch
 ):
@@ -227,20 +233,67 @@ def test_acquire_that_never_answers_fails_and_does_not_block_the_place(
     c.login("alice")
     coordinator = c.app.state.coordinator
     real = coordinator.acquire_place
+    state = {"cancelled": False}
 
     async def never(name):
-        await asyncio.sleep(3600)
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            state["cancelled"] = True
+            raise
 
     coordinator.acquire_place = never
     r = c.post("/api/places/vcu118-lab1/acquire")
     assert r.status_code == 502
-    assert "did not answer" in r.json()["detail"]
+    assert "no answer" in r.json()["detail"]
+    # The request to labgrid is left to finish, not cancelled halfway.
+    assert state["cancelled"] is False
+    # alice's record waits for it, but nobody is shown as owner of a free place.
+    assert _record(c, "vcu118-lab1") is not None
     assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] is None
 
-    # Nothing is left behind: the next attempt goes through.
+    # The lock is free again and the waiting record does not block another user.
     coordinator.acquire_place = real
+    c.post("/api/auth/logout")
+    c.login("bob")
     assert c.post("/api/places/vcu118-lab1/acquire").status_code == 200
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "bob"
     assert c.post("/api/places/vcu118-lab1/release").status_code == 200
+    assert _record(c, "vcu118-lab1") is None
+
+
+def test_acquire_that_completes_after_the_timeout_belongs_to_the_user(
+    authed_lifespan_client, monkeypatch
+):
+    """Slow exporters: labgrid finishes the acquire after the request gave up."""
+    import asyncio
+    import time
+
+    from app.routers import places
+
+    monkeypatch.setattr(places, "ACQUIRE_TIMEOUT", 0.05)
+    c = authed_lifespan_client
+    c.login("alice")
+    coordinator = c.app.state.coordinator
+    real = coordinator.acquire_place
+    gate = {"open": False}
+
+    async def slow(name):
+        while not gate["open"]:
+            await asyncio.sleep(0.01)
+        await real(name)
+
+    coordinator.acquire_place = slow
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 502
+    gate["open"] = True
+    deadline = time.time() + 5
+    while _holder(c, "vcu118-lab1") is None and time.time() < deadline:
+        time.sleep(0.02)
+
+    assert _holder(c, "vcu118-lab1") == API_HOLDER
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "alice"
+    assert c.post("/api/places/vcu118-lab1/release").status_code == 200
+    assert _holder(c, "vcu118-lab1") is None
 
 
 def test_acquire_whose_answer_was_lost_keeps_its_owner(authed_lifespan_client):

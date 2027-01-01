@@ -102,6 +102,19 @@ async def delete_place(name: str, request: Request, _user: User = Depends(curren
 ACQUIRE_TIMEOUT = 30.0
 
 
+def _log_late_acquire(name: str):
+    def done(call: asyncio.Future) -> None:
+        if call.cancelled():
+            return
+        error = call.exception()
+        if error is None:
+            logger.warning("Acquire of '%s' completed after its request timed out", name)
+        else:
+            logger.warning("Acquire of '%s' failed after its request timed out: %s", name, error)
+
+    return done
+
+
 @router.post("/places/{name}/acquire")
 async def acquire_place(
     name: str,
@@ -129,10 +142,13 @@ async def acquire_place(
             if created:
                 logger.warning("Place '%s' was held without an owner; now %s", name, user.username)
             return {"acquired": name, "user": user.username}
+        # Bounded, because the place's lock is held and a call that never
+        # returns would block every later acquire and release of this place.
+        # Shielded, because cancelling the request can stop labgrid halfway
+        # through: the place taken for the dashboard but never announced.
+        call = asyncio.ensure_future(client.acquire_place(name))
         try:
-            # Bounded: the place's lock is held, and a call that never returns
-            # would block every later acquire and release of this place.
-            await asyncio.wait_for(client.acquire_place(name), ACQUIRE_TIMEOUT)
+            await asyncio.wait_for(asyncio.shield(call), ACQUIRE_TIMEOUT)
         except Exception as e:
             after = client.get_place(name) if client.connected else None
             if after is not None and is_api_identity(after.acquired, settings.api_name):
@@ -140,13 +156,22 @@ async def acquire_place(
                 # the dashboard. Keep the record, or the hold has no owner.
                 logger.warning("Acquire of '%s' reported %r, but the place is acquired", name, e)
                 return {"acquired": name, "user": user.username}
+            if isinstance(e, asyncio.TimeoutError):
+                # The request is still on its way. Keep the record: if labgrid
+                # completes the acquire, the place is this user's; if it does
+                # not, a record without a hold is ignored and dropped by the
+                # next acquire.
+                call.add_done_callback(_log_late_acquire(name))
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        f"labgrid acquire failed: no answer within {ACQUIRE_TIMEOUT:.0f}s; "
+                        "it may still complete"
+                    ),
+                ) from e
             if created:
                 await place_store.force_release(name)
-            detail = (
-                f"labgrid did not answer within {ACQUIRE_TIMEOUT:.0f}s"
-                if isinstance(e, asyncio.TimeoutError)
-                else str(e) or type(e).__name__
-            )
+            detail = str(e) or type(e).__name__
             raise HTTPException(status_code=502, detail=f"labgrid acquire failed: {detail}") from e
     return {"acquired": name, "user": user.username}
 
