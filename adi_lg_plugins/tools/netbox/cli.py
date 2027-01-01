@@ -1198,6 +1198,12 @@ def _format_action_line(line: str) -> str:
 )
 @click.option("--coord", default=None, help="Coordinator host:port (default: $LG_COORDINATOR)")
 @click.option(
+    "--coord-api",
+    envvar="LG_API",
+    default=None,
+    help="Coordinator REST API URL, e.g. https://<web-route> (default: <coordinator host>:8000)",
+)
+@click.option(
     "--coord-user", envvar="LG_API_USERNAME", default=None, help="Coordinator API username"
 )
 @click.option(
@@ -1221,6 +1227,7 @@ def add_hardware(
     netbox_ca_bundle,
     netbox_verify,
     coord,
+    coord_api,
     coord_user,
     coord_password,
     exporter_configs_dir,
@@ -1228,6 +1235,8 @@ def add_hardware(
     no_discover,
 ):
     """Interactively register a new board: NetBox + exporter host + labgrid place."""
+    if coord_api:
+        os.environ["LG_API"] = coord_api  # read by hw_ci.coordinator._resolve_api
     try:
         exporter_configs_dir = exporter_configs_dir or provision.find_exporter_configs_dir()
         # Check the optional `netbox` extra before asking anything; a dry run

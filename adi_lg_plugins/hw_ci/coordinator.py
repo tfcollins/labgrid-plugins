@@ -231,6 +231,27 @@ def _resolve_api(coord: str) -> str:
 # session's calls.
 
 
+def _api_hint(api: str, reason: object) -> str:
+    """What to try when the coordinator REST API can't be reached."""
+    import ssl
+
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return (
+            "\n  The API's TLS certificate isn't trusted here (an internal or self-signed CA). "
+            "Point SSL_CERT_FILE at a PEM bundle that includes the CA, e.g. the chain from "
+            "`openssl s_client -showcerts -connect HOST:443 </dev/null`."
+        )
+    if api.rsplit(":", 1)[-1] == "8000" and not (
+        os.environ.get("ADI_LG_API") or os.environ.get("LG_API")
+    ):
+        return (
+            "\n  No REST API address was given, so :8000 on the coordinator host was tried. "
+            "Where the API is only served through the web frontend (OpenShift), set LG_API "
+            "(or --coord-api) to it, e.g. https://<coordinator-web-route>."
+        )
+    return "\n  Check the REST API address (LG_API / --coord-api)."
+
+
 def login(api: str, username: str, password: str, *, timeout: float = 15.0) -> str:
     """POST /api/auth/login; returns the `Cookie:` header value to reuse on writes."""
     url = f"{_api_url(api)}/api/auth/login"
@@ -242,9 +263,16 @@ def login(api: str, username: str, password: str, *, timeout: float = 15.0) -> s
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
             cookie = r.headers.get("Set-Cookie")
     except urllib.error.HTTPError as e:
-        raise RuntimeError(
-            f"login to {url} failed: {e.code} {e.read().decode(errors='replace')}"
-        ) from e
+        msg = f"login to {url} failed: {e.code} {e.read().decode(errors='replace')}"
+        if e.code == 401:
+            msg += (
+                "\n  Check LG_API_USERNAME / LG_API_PASSWORD (--coord-user / --coord-password). "
+                "Use a local coordinator account: an SSO (OIDC) account has no password to "
+                "log in with, and a fresh coordinator's first-run admin is analog/analog."
+            )
+        raise RuntimeError(msg) from e
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"cannot reach {url}: {e.reason}{_api_hint(api, e.reason)}") from e
     if not cookie:
         raise RuntimeError(f"login to {url} succeeded but returned no session cookie")
     return cookie.split(";", 1)[0]

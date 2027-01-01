@@ -310,14 +310,18 @@ def check_prerequisites(ssh_host: str) -> str:
     except ExecutionError as e:
         raise RuntimeError(
             f"cannot SSH to {ssh_host} - check the exporter host login and that its key is "
-            f"accepted without a password: {e}"
+            "accepted without a password (also when this machine is the exporter host: it "
+            f"needs its own key in authorized_keys and {ssh_host} in known_hosts): {e}"
         ) from e
     try:
         out = conn.run_check("command -v labgrid-exporter")
     except ExecutionError as e:
         raise RuntimeError(
             f"labgrid-exporter not found on {ssh_host} - install it there "
-            f"(pip install labgrid on that host) before running this command: {e}"
+            "(pip install labgrid on that host) before running this command. It is looked up "
+            "on the PATH of a non-interactive SSH session, which a venv's bin/ is usually not "
+            "on: link it, e.g. `sudo ln -s <venv>/bin/labgrid-exporter /usr/local/bin/`: "
+            f"{e}"
         ) from e
     lines = out if isinstance(out, list) else str(out).splitlines()
     path = lines[0].strip() if lines else ""

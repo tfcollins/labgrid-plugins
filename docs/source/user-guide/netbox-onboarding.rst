@@ -835,6 +835,35 @@ Troubleshooting
     ``exporter_configs/validate.py`` rejected the rendered file; the listed issues name the
     offending group/resource. Fix the template answers, or the template itself.
 
+``cannot reach <api>/api/auth/login: Connection refused``
+    The REST API address defaults to ``<coordinator host>:8000``, which is not exposed on
+    OpenShift, where the API is only served by the web frontend. Pass ``--coord-api`` (or set
+    ``LG_API``) to it, e.g. ``https://<coordinator-web-route>``. ``LG_COORDINATOR`` stays the
+    gRPC address.
+
+``certificate verify failed: self-signed certificate in certificate chain`` (coordinator)
+    The API's certificate is signed by a CA that Python doesn't trust. Set ``SSL_CERT_FILE`` to
+    a PEM bundle containing that CA before running, e.g. the chain from
+    ``openssl s_client -showcerts -connect HOST:443 </dev/null``.
+
+``login ... failed: 401 invalid credentials``
+    Use a local coordinator account for ``LG_API_USERNAME`` / ``LG_API_PASSWORD``. An SSO
+    (OIDC) account has no password to log in with.
+
+``cannot SSH to <host>`` when running on the exporter host itself
+    The SSH deploy connects to the exporter host even if it is this machine, without a
+    password: give the user a key (``ssh-keygen``), add its ``.pub`` to ``~/.ssh/authorized_keys``
+    and the host's key to ``~/.ssh/known_hosts`` (``ssh-keyscan``). The user also needs
+    passwordless ``sudo``.
+
+``labgrid-exporter not found on <host>``
+    The binary is looked up on a non-interactive SSH session's ``PATH``, which a virtualenv's
+    ``bin/`` is usually not on. Link it, e.g.
+    ``sudo ln -s ~/venv/bin/labgrid-exporter /usr/local/bin/labgrid-exporter``.
+
+Running the command on the exporter host needs Python 3.10 or newer for ``adi-lg``
+(``pip install -e ".[netbox]"`` from a ``labgrid-plugins`` checkout).
+
 ``TLS verification failed for <url>`` (``certificate verify failed: self-signed certificate in certificate chain``)
     Only with ``--netbox-verify`` or ``--netbox-ca-bundle``. NetBox's certificate is signed by
     a CA that Python doesn't trust. A pip-installed ``requests`` checks certificates against its
