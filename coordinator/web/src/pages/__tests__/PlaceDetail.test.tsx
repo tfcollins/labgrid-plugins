@@ -4,6 +4,7 @@ import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { ChakraProvider } from "@chakra-ui/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import PlaceDetail from "../PlaceDetail";
+import { api as mockedApi } from "../../api/client";
 
 vi.mock("../../api/client", () => ({
   api: {
@@ -28,6 +29,7 @@ vi.mock("../../api/client", () => ({
     acquirePlace: vi.fn().mockResolvedValue({ acquired: "vcu118-lab1" }),
     releasePlace: vi.fn().mockResolvedValue({ released: "vcu118-lab1" }),
     setPlaceTags: vi.fn().mockResolvedValue({}),
+    getPlaceTimeouts: vi.fn().mockResolvedValue({ default_seconds: 8 * 3600, overrides: {} }),
     recoverPlace: vi.fn().mockResolvedValue({ ok: true }),
   },
 }));
@@ -43,12 +45,42 @@ vi.mock("../../api/netbox", () => ({
   },
 }));
 
+const auth = vi.hoisted(() => ({ user: { username: "alice", role: "user" } }));
 vi.mock("../../auth/AuthContext", () => ({
-  useAuth: () => ({
-    user: { username: "alice", role: "user" },
-    loading: false,
-  }),
+  useAuth: () => ({ user: auth.user, loading: false }),
 }));
+
+/** The place as held from outside the dashboard (a CI runner) for three hours. */
+const heldByRunner = () => ({
+  name: "vcu118-lab1",
+  aliases: [],
+  comment: "",
+  tags: {},
+  matches: [],
+  acquired: "ci-host/runner",
+  acquired_resources: [],
+  allowed: [],
+  created: 0,
+  changed: 0,
+  reservation: null,
+  acquired_username: null,
+  acquired_at: Date.now() / 1000 - 3.5 * 3600,
+});
+
+const freePlace = {
+  name: "vcu118-lab1",
+  aliases: [],
+  comment: "",
+  tags: { "board-location": "rackA", carrier: "zcu102" },
+  matches: [],
+  acquired: null,
+  acquired_resources: [],
+  allowed: [],
+  created: 0,
+  changed: 0,
+  reservation: null,
+  acquired_username: null,
+};
 
 const wrap = (ui: React.ReactNode) => {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -66,7 +98,45 @@ const wrap = (ui: React.ReactNode) => {
 };
 
 describe("PlaceDetail", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    auth.user = { username: "alice", role: "user" };
+    // Tests that swap in a held place must not leak it into the next one.
+    vi.mocked(mockedApi.getPlace).mockReset().mockResolvedValue(freePlace as never);
+  });
+
+  it("shows the hold limit the place follows", async () => {
+    render(wrap(<PlaceDetail />));
+    expect(await screen.findByText("8h (default)")).toBeInTheDocument();
+  });
+
+  it("names an outside holder and its countdown, and offers no acquire or force release to a user", async () => {
+    const { api } = await import("../../api/client");
+    vi.mocked(api.getPlace).mockResolvedValue(heldByRunner() as never);
+    render(wrap(<PlaceDetail />));
+    expect(await screen.findByText("held by ci-host/runner")).toBeInTheDocument();
+    // Seconds tick between building the fixture and rendering it.
+    expect(
+      await screen.findByText(/^held 3h 30m · auto-release in 4h (29|30)m$/),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^acquire$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /force release/i })).not.toBeInTheDocument();
+  });
+
+  it("lets an admin force release after confirming", async () => {
+    const { api } = await import("../../api/client");
+    auth.user = { username: "rooty", role: "admin" };
+    vi.mocked(api.getPlace).mockResolvedValue(heldByRunner() as never);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(wrap(<PlaceDetail />));
+    const button = await screen.findByRole("button", { name: /force release/i });
+    fireEvent.click(button);
+    expect(api.releasePlace).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(api.releasePlace).toHaveBeenCalledWith("vcu118-lab1", true));
+    expect(confirm.mock.calls[0][0]).toContain("ci-host/runner");
+    confirm.mockRestore();
+  });
 
   it("shows acquire button when no owner", async () => {
     render(wrap(<PlaceDetail />));

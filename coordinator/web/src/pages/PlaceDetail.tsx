@@ -17,6 +17,9 @@ import PowerControls from "../components/PowerControls";
 import SDMuxControls from "../components/SDMuxControls";
 import DownloadEnvModal from "../components/DownloadEnvModal";
 import NetBoxSection from "../components/NetBoxSection";
+import HoldStatusText from "../components/HoldStatusText";
+import PlaceTimeoutControl from "../components/PlaceTimeoutControl";
+import { useNowSeconds, usePlaceTimeouts } from "../hooks/usePlaceTimeouts";
 import RelatedPanel from "../components/RelatedPanel";
 import Term from "../components/Term";
 import { useRelationships } from "../hooks/useRelationships";
@@ -66,7 +69,11 @@ export default function PlaceDetail() {
   const { data: place, isLoading } = useQuery({
     queryKey: ["place", name],
     queryFn: () => api.getPlace(name),
+    // An automatic release happens server-side; keep the holder and countdown honest.
+    refetchInterval: 30_000,
   });
+  const { data: timeouts } = usePlaceTimeouts();
+  const now = useNowSeconds();
   const { data: allResources = [] } = useQuery({
     queryKey: ["resources"],
     queryFn: () => api.getResources(),
@@ -92,6 +99,20 @@ export default function PlaceDetail() {
   const releaseM = useMutation({
     mutationFn: () => api.releasePlace(name),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["place", name] }),
+  });
+  const forceReleaseM = useMutation({
+    mutationFn: () => api.releasePlace(name, true),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["place", name] });
+      qc.invalidateQueries({ queryKey: ["places"] });
+      toast({ status: "success", title: "Place released" });
+    },
+    onError: (e: unknown) =>
+      toast({
+        status: "error",
+        title: "Force release failed",
+        description: e instanceof Error ? e.message : String(e),
+      }),
   });
 
   const addMatchM = useMutation({
@@ -189,7 +210,23 @@ export default function PlaceDetail() {
 
   const owner = place.acquired_username;
   const isOwner = owner != null && user?.username === owner;
-  const canAcquire = owner == null && user != null;
+  // Held from outside the dashboard (CI runner, labgrid-client): labgrid names
+  // the holder but no dashboard user owns it.
+  const holder = place.acquired;
+  const canAcquire = owner == null && !holder && user != null;
+  const canForceRelease = user?.role === "admin" && !!holder && !isOwner;
+
+  const confirmForceRelease = () => {
+    const who = owner ?? holder;
+    if (
+      window.confirm(
+        `Force release ${place.name}? It is held by ${who}. ` +
+          `Anything they are running on the board loses it.`,
+      )
+    ) {
+      forceReleaseM.mutate();
+    }
+  };
   const canEdit = user != null && (owner == null || isOwner || user.role === "admin");
 
   const submitMatch = () => {
@@ -212,7 +249,8 @@ export default function PlaceDetail() {
         <HStack mb={4}>
           <Heading size="md">{place.name}</Heading>
           {owner && <StatusPill status="acquired">acquired by <Term name="acquire">{owner}</Term></StatusPill>}
-          <Box ml="auto">
+          {!owner && holder && <StatusPill status="acquired">held by {holder}</StatusPill>}
+          <HStack ml="auto" spacing={2}>
             <Button size="sm" variant="outline" onClick={downloadModal.onOpen}>
               Download env yaml
             </Button>
@@ -226,15 +264,30 @@ export default function PlaceDetail() {
                 Release
               </Button>
             )}
+            {canForceRelease && (
+              <Button
+                colorScheme="red"
+                variant="outline"
+                onClick={confirmForceRelease}
+                isLoading={forceReleaseM.isPending}
+              >
+                Force release
+              </Button>
+            )}
             {(isOwner || user?.role === "admin") && (
               <Button colorScheme="orange" leftIcon={<MdHealing />} onClick={recoverModal.onOpen}>
                 Recover
               </Button>
             )}
-          </Box>
+          </HStack>
         </HStack>
 
         {place.comment && <Text mb={4} color="text.secondary">{place.comment}</Text>}
+
+        <HStack mb={4} spacing={4} flexWrap="wrap">
+          <PlaceTimeoutControl placeName={place.name} />
+          <HoldStatusText place={place} timeouts={timeouts} now={now} fontSize="sm" />
+        </HStack>
 
         <HStack mb={2}>
           <Heading size="sm">Tags</Heading>
@@ -590,6 +643,13 @@ export default function PlaceDetail() {
               <Text>{owner}</Text>
               <Text color="text.secondary" fontSize="xs">
                 This place is reserved — only this user can use its resources until released.
+              </Text>
+            </Stack>
+          ) : holder ? (
+            <Stack spacing={1}>
+              <Text>{holder}</Text>
+              <Text color="text.secondary" fontSize="xs">
+                Held from outside the dashboard (a CI runner or command-line client).
               </Text>
             </Stack>
           ) : (

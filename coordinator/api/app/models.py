@@ -26,6 +26,8 @@ class PlaceModel(BaseModel):
     changed: float = 0.0
     reservation: str | None = None
     acquired_username: str | None = None
+    # When the current holder acquired the place; None while it is free.
+    acquired_at: float | None = None
 
 
 class ResourceModel(BaseModel):
@@ -73,6 +75,21 @@ class SetTagsRequest(BaseModel):
 
 class SetCommentRequest(BaseModel):
     comment: str
+
+
+class PlaceTimeoutsModel(BaseModel):
+    # Seconds a place may stay acquired; 0 means no limit.
+    default_seconds: int
+    overrides: dict[str, int] = {}
+
+
+class SetDefaultPlaceTimeoutRequest(BaseModel):
+    seconds: int
+
+
+class SetPlaceTimeoutRequest(BaseModel):
+    # None removes the override so the place follows the default again.
+    seconds: int | None = None
 
 
 class CreateReservationRequest(BaseModel):

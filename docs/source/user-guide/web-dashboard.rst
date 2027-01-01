@@ -32,7 +32,8 @@ The places page provides full place management:
 - **Table view**: Name, tags, match count, acquired by, and action buttons
 - **Expandable rows**: Click a row to see full match patterns, acquired
   resources, aliases, and comments
-- **Actions**: Acquire/Release toggle, delete
+- **Actions**: Acquire/Release toggle, delete; admins can force release a place
+  held by someone else
 - **Create Place**: Modal dialog for creating new places
 
 .. image:: /_static/screenshots/places.png
@@ -49,6 +50,42 @@ resources:
 When the API is connected to NetBox, the place page's sidebar also shows the board's
 NetBox device: its rack and position, IP, and what its power and console are cabled to.
 See :ref:`coordinator-netbox`.
+
+.. _place-hold-limits:
+
+Place Hold Limits
+-----------------
+
+A place that stays acquired past its hold limit is released automatically, so a
+crashed CI job or a forgotten session cannot keep a board locked. The limit
+applies to every holder: dashboard users, CI runners and command-line clients
+such as ``labgrid-client``.
+
+- **Default**: one limit for all places, shown on the Places page as
+  *Default hold limit*. It starts at 8 hours.
+- **Per place**: a place's detail page shows *Max hold* and whether it comes
+  from the default or from that place. An override can be longer, shorter, or
+  *No limit* for a rig that runs long soaks.
+- **Countdown**: a held place shows how long it has been held and when it will
+  be released, for example ``held 3h 12m · auto-release in 4h 48m``. The text
+  turns orange in the last 15 minutes.
+
+Only admins can change a limit. Values are *No limit* or between 30 minutes and
+30 days. The API checks held places once a minute, so a release can follow the
+limit by up to a minute. After the API restarts, a place that is already held
+is timed from the coordinator's last change to it, which is the moment it was
+acquired unless its tags, comment or matches were edited since.
+
+Admins also get a **Force release** button on a held place (on its detail page
+and in the Places table) to release it at once, whoever holds it.
+
+Both kinds of release are recorded in the :ref:`event log <dashboard-event-log>`:
+``place_auto_released`` with the holder, the time held and the limit, and
+``place_force_released`` with the admin who did it.
+
+The starting default comes from ``LG_PLACE_MAX_HOLD_SECONDS`` (``28800``;
+``0`` turns the limit off). Once an admin saves a default in the dashboard,
+the saved value is used instead.
 
 Resources Page
 --------------
@@ -116,11 +153,14 @@ window, across three tabs:
 - **Places**: session count and utilization per place
 - **Resources**: per-exporter/resource uptime bars and online/offline hours
 
+.. _dashboard-event-log:
+
 Event Log
 ---------
 
 ``/events`` is a paginated audit log of coordinator activity - places
-created/acquired/released/deleted, resources coming online/offline or being
+created/acquired/released/deleted (including automatic and forced releases, see
+:ref:`place-hold-limits`), resources coming online/offline or being
 acquired/released, and reservations created/cancelled. Filter by event
 type; 50 events per page.
 

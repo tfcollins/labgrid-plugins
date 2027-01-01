@@ -77,6 +77,8 @@ export default function EventLog() {
         >
           <option value="place_acquired">Place Acquired</option>
           <option value="place_released">Place Released</option>
+          <option value="place_auto_released">Place Auto-Released (hold limit)</option>
+          <option value="place_force_released">Place Force-Released (admin)</option>
           <option value="place_created">Place Created</option>
           <option value="place_deleted">Place Deleted</option>
           <option value="resource_online">Resource Online</option>

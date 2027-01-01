@@ -32,7 +32,7 @@ from .models import (
 logger = logging.getLogger(__name__)
 
 
-def _place_to_model(place: Place) -> PlaceModel:
+def _place_to_model(place: Place, acquired_at: float | None = None) -> PlaceModel:
     d = place.asdict()
     return PlaceModel(
         name=place.name,
@@ -55,6 +55,7 @@ def _place_to_model(place: Place) -> PlaceModel:
         created=d["created"],
         changed=d["changed"],
         reservation=d["reservation"],
+        acquired_at=acquired_at,
     )
 
 
@@ -122,6 +123,8 @@ class CoordinatorClient:
         # Cached state
         self._places: dict[str, Place] = {}
         self._resources: dict[str, dict[str, dict[str, ResourceEntry]]] = {}
+        # place name -> (holder, when that holder acquired it); see _track_hold
+        self._held_since: dict[str, tuple[str, float]] = {}
 
         # Stream machinery. _out_queue is replaced on every (re)connect - see
         # _connect_and_pump - so a dead stream's close sentinel never reaches
@@ -375,6 +378,7 @@ class CoordinatorClient:
 
         place = self._places[name]
         new_acquired = place.acquired
+        self._track_hold(place, is_new)
 
         if is_new:
             self._record("place_created", place_name=name)
@@ -384,10 +388,32 @@ class CoordinatorClient:
             self._record("place_released", place_name=name, user=old_acquired)
 
         if self.on_update:
-            self.on_update({"type": "place_update", "data": _place_to_model(place).model_dump()})
+            self.on_update({"type": "place_update", "data": self._model(place).model_dump()})
+
+    def _track_hold(self, place: Place, is_new: bool) -> None:
+        """Remember when the current holder acquired *place*.
+
+        labgrid stamps ``changed`` on acquire, but also on every later edit of
+        the place, so the value is captured once - when the holder first
+        appears - and kept until the place is released. A place already held
+        when it is first seen (API start, reconnect) starts from ``changed``
+        too, which is the acquire time or later, never earlier.
+        """
+        holder = place.acquired
+        if not holder:
+            self._held_since.pop(place.name, None)
+            return
+        current = self._held_since.get(place.name)
+        if is_new or current is None or current[0] != holder:
+            self._held_since[place.name] = (holder, place.changed)
+
+    def _model(self, place: Place) -> PlaceModel:
+        held = self._held_since.get(place.name)
+        return _place_to_model(place, acquired_at=held[1] if held else None)
 
     def _on_place_deleted(self, name: str):
         self._places.pop(name, None)
+        self._held_since.pop(name, None)
         self._record("place_deleted", place_name=name)
         if self.on_update:
             self.on_update({"type": "place_delete", "data": {"name": name}})
@@ -395,11 +421,11 @@ class CoordinatorClient:
     # --- Read operations (from cache) ---
 
     def get_places(self) -> list[PlaceModel]:
-        return [_place_to_model(p) for p in self._places.values()]
+        return [self._model(p) for p in self._places.values()]
 
     def get_place(self, name: str) -> PlaceModel | None:
         place = self._places.get(name)
-        return _place_to_model(place) if place else None
+        return self._model(place) if place else None
 
     def get_resource(self, place_name: str, resource_name: str) -> ResourceModel | None:
         place = self.get_place(place_name)

@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     # network (for example lldap inside the cluster); the default requires TLS.
     ldap_allow_plaintext: bool = False
 
+    # Default for how long a place may stay acquired before it is released for
+    # its holder; 0 turns the limit off. The dashboard can change it later, and
+    # a value saved there wins over this one.
+    place_max_hold_seconds: int = 8 * 3600
+
     recordings_dir: str = "/data/recordings"
     recording_retention_days: int = 30
     recording_max_bytes_per_place: int = 1024 * 1024 * 1024
