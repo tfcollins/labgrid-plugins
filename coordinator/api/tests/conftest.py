@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -88,10 +90,12 @@ class MockCoordinatorClient:
     async def acquire_place(self, name: str):
         if name in self._places:
             self._places[name].acquired = "test-user"
+            self._places[name].acquired_at = time.time()
 
     async def release_place(self, name: str, fromuser: str | None = None):
         if name in self._places:
             self._places[name].acquired = None
+            self._places[name].acquired_at = None
 
     async def allow_place(self, name: str, user: str):
         pass
@@ -232,6 +236,7 @@ def client(mock_client, tmp_path):
 
     from app.auth.store import AuthStore
     from app.main import app
+    from app.places.hold_limits import PlaceHoldLimitStore
     from app.places.store import PlaceAcquisitionStore
     from app.recorder import Recorder
 
@@ -242,6 +247,7 @@ def client(mock_client, tmp_path):
     app.state.recorder = rec
     app.state.auth_store = AuthStore(db)
     app.state.place_acq_store = PlaceAcquisitionStore(db)
+    app.state.place_hold_limits = PlaceHoldLimitStore(db, fallback_default_seconds=28800)
     return TestClient(app)
 
 
@@ -252,6 +258,7 @@ def client_with_data(mock_client_with_data, tmp_path):
 
     from app.auth.store import AuthStore
     from app.main import app
+    from app.places.hold_limits import PlaceHoldLimitStore
     from app.places.store import PlaceAcquisitionStore
     from app.recorder import Recorder
 
@@ -262,6 +269,7 @@ def client_with_data(mock_client_with_data, tmp_path):
     app.state.recorder = rec
     app.state.auth_store = AuthStore(db)
     app.state.place_acq_store = PlaceAcquisitionStore(db)
+    app.state.place_hold_limits = PlaceHoldLimitStore(db, fallback_default_seconds=28800)
     return TestClient(app)
 
 
@@ -290,6 +298,9 @@ def authed_lifespan_client(tmp_path, mock_client_with_data):
         from app.places.store import PlaceAcquisitionStore
 
         _app.state.place_acq_store = PlaceAcquisitionStore(db)
+        from app.places.hold_limits import PlaceHoldLimitStore
+
+        _app.state.place_hold_limits = PlaceHoldLimitStore(db, fallback_default_seconds=28800)
         yield
 
     original = app.router.lifespan_context

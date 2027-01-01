@@ -75,6 +75,20 @@ CREATE TABLE IF NOT EXISTS place_acquisitions (
 );
 CREATE INDEX IF NOT EXISTS idx_place_acq_user ON place_acquisitions(user_id);
 
+CREATE TABLE IF NOT EXISTS place_hold_limits (
+    place_name TEXT PRIMARY KEY,
+    max_hold_seconds INTEGER NOT NULL,
+    updated_at REAL NOT NULL,
+    updated_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS place_hold_default (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    max_hold_seconds INTEGER NOT NULL,
+    updated_at REAL NOT NULL,
+    updated_by TEXT
+);
+
 CREATE TABLE IF NOT EXISTS recordings (
     id TEXT PRIMARY KEY,
     place_name TEXT NOT NULL,

@@ -24,6 +24,11 @@ import { MdExpandMore, MdExpandLess, MdDelete } from "react-icons/md";
 import { Link as RouterLink, useNavigate } from "react-router-dom";
 import type { Place } from "../api/client";
 import { usePlaces, useDeletePlace, useAcquirePlace, useReleasePlace } from "../hooks/usePlaces";
+import { useNowSeconds, usePlaceTimeouts } from "../hooks/usePlaceTimeouts";
+import { useAuth } from "../auth/AuthContext";
+import HoldStatusText from "../components/HoldStatusText";
+import PlaceTimeoutControl from "../components/PlaceTimeoutControl";
+import type { PlaceTimeouts } from "../lib/holdTime";
 import { useWebSocket } from "../api/ws";
 import ConceptHeading from "../components/ConceptHeading";
 import { useRelationships } from "../hooks/useRelationships";
@@ -46,10 +51,14 @@ interface PlacesTableProps {
   placeHealth: Map<string, PlaceHealth>;
   expandedPlace: string | null;
   onToggleExpand: (name: string) => void;
-  onToggleAcquire: (name: string, isAcquired: boolean) => void;
+  onToggleAcquire: (place: Place) => void;
+  /** True when releasing this place means an admin overriding another holder. */
+  needsForce: (place: Place) => boolean;
   onDelete: (name: string) => void;
   emptyMessage: string;
   density: "comfortable" | "compact";
+  timeouts: PlaceTimeouts | undefined;
+  now: number;
 }
 
 function PlacesTable({
@@ -61,9 +70,12 @@ function PlacesTable({
   expandedPlace,
   onToggleExpand,
   onToggleAcquire,
+  needsForce,
   onDelete,
   emptyMessage,
   density,
+  timeouts,
+  now,
 }: PlacesTableProps) {
   return (
     <Panel overflow="hidden">
@@ -133,7 +145,10 @@ function PlacesTable({
                   </Td>
                   <Td>
                     {place.acquired ? (
-                      <StatusPill status="acquired">{place.acquired}</StatusPill>
+                      <VStack align="flex-start" spacing={1}>
+                        <StatusPill status="acquired">{place.acquired}</StatusPill>
+                        <HoldStatusText place={place} timeouts={timeouts} now={now} />
+                      </VStack>
                     ) : (
                       <Text fontSize="sm" color="text.secondary">-</Text>
                     )}
@@ -142,11 +157,11 @@ function PlacesTable({
                     <HStack spacing={2}>
                       <Button
                         size="xs"
-                        colorScheme={place.acquired ? "orange" : "green"}
+                        colorScheme={!place.acquired ? "green" : needsForce(place) ? "red" : "orange"}
                         variant="outline"
-                        onClick={() => onToggleAcquire(place.name, !!place.acquired)}
+                        onClick={() => onToggleAcquire(place)}
                       >
-                        {place.acquired ? "Release" : "Acquire"}
+                        {!place.acquired ? "Acquire" : needsForce(place) ? "Force release" : "Release"}
                       </Button>
                       <IconButton
                         aria-label="Delete"
@@ -239,6 +254,14 @@ export default function Places() {
   const { placeToExporters, placeToMissingMatches, placeHealth } = useRelationships();
   const toast = useToast();
   const nav = useNavigate();
+  const { user } = useAuth();
+  const { data: timeouts } = usePlaceTimeouts();
+  const now = useNowSeconds();
+
+  // An admin releasing a place someone else holds (another dashboard user, a CI
+  // runner, a command-line client) has to force it; the plain release is owner-only.
+  const needsForce = (place: Place) =>
+    !!place.acquired && user?.role === "admin" && place.acquired_username !== user.username;
   const [density, setDensity] = useState<"comfortable" | "compact">(
     () => (localStorage.getItem("places-density") as "comfortable" | "compact") || "comfortable",
   );
@@ -261,15 +284,27 @@ export default function Places() {
     return { livePlaces: live, offlinePlaces: offline };
   }, [places, placeToExporters]);
 
-  const handleToggleAcquire = async (name: string, isAcquired: boolean) => {
+  const handleToggleAcquire = async (place: Place) => {
     try {
-      if (isAcquired) {
-        await releasePlace.mutateAsync(name);
+      if (!place.acquired) {
+        await acquirePlace.mutateAsync(place.name);
+      } else if (needsForce(place)) {
+        const confirmed = window.confirm(
+          `Force release ${place.name}? It is held by ${place.acquired_username ?? place.acquired}. ` +
+            `Anything they are running on the board loses it.`,
+        );
+        if (!confirmed) return;
+        await releasePlace.mutateAsync({ name: place.name, force: true });
       } else {
-        await acquirePlace.mutateAsync(name);
+        await releasePlace.mutateAsync(place.name);
       }
     } catch (e) {
-      toast({ title: "Operation failed", status: "error", duration: 3000 });
+      toast({
+        title: "Operation failed",
+        description: e instanceof Error ? e.message : undefined,
+        status: "error",
+        duration: 3000,
+      });
     }
   };
 
@@ -321,6 +356,7 @@ export default function Places() {
       <HStack justify="space-between" mb={6} align="flex-start">
         <ConceptHeading name="place" pageKey="/places" size="lg" />
         <HStack spacing={2}>
+          <PlaceTimeoutControl />
           <Button onClick={toggleDensity} size="sm" variant="outline">
             {density === "comfortable" ? "Compact" : "Comfortable"}
           </Button>
@@ -352,6 +388,9 @@ export default function Places() {
             expandedPlace={expandedPlace}
             onToggleExpand={handleToggleExpand}
             onToggleAcquire={handleToggleAcquire}
+            needsForce={needsForce}
+            timeouts={timeouts}
+            now={now}
             onDelete={(name) => deletePlace.mutate(name)}
             emptyMessage="No live places. When an exporter comes online that matches a place, it moves here."
             density={density}
@@ -392,6 +431,9 @@ export default function Places() {
             expandedPlace={expandedPlace}
             onToggleExpand={handleToggleExpand}
             onToggleAcquire={handleToggleAcquire}
+            needsForce={needsForce}
+            timeouts={timeouts}
+            now={now}
             onDelete={(name) => deletePlace.mutate(name)}
             emptyMessage="No offline places."
             density={density}

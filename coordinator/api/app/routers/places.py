@@ -3,7 +3,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
-from ..auth.dependencies import current_user
+from ..auth.dependencies import current_user, require_admin
 from ..auth.store import User
 from ..config import settings
 from ..env_gen import generate_env_yaml
@@ -11,10 +11,15 @@ from ..models import (
     AddMatchRequest,
     CreatePlaceRequest,
     PlaceModel,
+    PlaceTimeoutsModel,
     SetCommentRequest,
+    SetDefaultPlaceTimeoutRequest,
+    SetPlaceTimeoutRequest,
     SetTagsRequest,
 )
 from ..netbox import PlaceNetBoxResponse
+from ..places.hold_limits import PlaceHoldLimitStore, validate_hold_seconds
+from ..places.release import force_release_place
 from ..places.store import PlaceAcquisitionStore
 
 logger = logging.getLogger(__name__)
@@ -28,6 +33,17 @@ def _get_client(request: Request):
 
 def _place_store(request: Request) -> PlaceAcquisitionStore:
     return request.app.state.place_acq_store
+
+
+def _hold_limits(request: Request) -> PlaceHoldLimitStore:
+    return request.app.state.place_hold_limits
+
+
+def _checked_hold_seconds(seconds: int) -> int:
+    try:
+        return validate_hold_seconds(seconds)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
 
 
 async def _hydrate_owner(request: Request, p):
@@ -76,6 +92,7 @@ async def create_place(
 @router.delete("/places/{name}", status_code=204)
 async def delete_place(name: str, request: Request, _user: User = Depends(current_user)):
     await _get_client(request).delete_place(name)
+    await _hold_limits(request).clear_override(name)
 
 
 @router.post("/places/{name}/acquire")
@@ -107,33 +124,23 @@ async def release_place(
     place_store = _place_store(request)
     client = _get_client(request)
 
-    if force:
-        if user.role != "admin":
-            raise HTTPException(status_code=403, detail="force release requires admin")
-        await place_store.force_release(name)
-    else:
+    if force and user.role != "admin":
+        raise HTTPException(status_code=403, detail="force release requires admin")
+    if not force:
         try:
             await place_store.release(name, user_id=user.id)
         except PermissionError as e:
             raise HTTPException(status_code=403, detail="not the owner") from e
 
-    # Tell labgrid to release. If we (the API gRPC connection) hold the lock,
-    # call release_place(name) without fromuser — labgrid validates the
-    # caller's session identity. Pass fromuser only when force-releasing a
-    # lock held by some other identity.
-    lg_place = client.get_place(name)
-    holder = lg_place.acquired if lg_place else None
-    fromuser: str | None = None
-    if (
-        force
-        and holder
-        and not holder.endswith("/" + settings.api_name)
-        and holder != settings.api_name
-    ):
-        fromuser = holder
-
     try:
-        await client.release_place(name, fromuser=fromuser)
+        if force:
+            holder = await force_release_place(
+                client, place_store, name, api_name=settings.api_name
+            )
+        else:
+            # The API's own gRPC session holds the lock; labgrid checks that
+            # session, so no fromuser is needed.
+            await client.release_place(name)
     except Exception as e:
         # Don't lie to the caller about success: surface the failure so they
         # can retry or escalate. The DB row is already gone, so this is a
@@ -143,7 +150,55 @@ async def release_place(
             status_code=502,
             detail=f"DB record cleared but labgrid release failed: {e}",
         ) from e
+
+    if force:
+        recorder = getattr(request.app.state, "recorder", None)
+        if recorder is not None:
+            await recorder.record_event(
+                "place_force_released",
+                place_name=name,
+                user=user.username,
+                details=f"was held by {holder}" if holder else None,
+            )
     return {"released": name}
+
+
+@router.get("/place-timeouts", response_model=PlaceTimeoutsModel)
+async def get_place_timeouts(request: Request):
+    """How long places may stay acquired: the default and the per-place overrides."""
+    limits = _hold_limits(request)
+    return PlaceTimeoutsModel(
+        default_seconds=await limits.default_seconds(), overrides=await limits.overrides()
+    )
+
+
+@router.put("/place-timeouts/default", response_model=PlaceTimeoutsModel)
+async def set_default_place_timeout(
+    body: SetDefaultPlaceTimeoutRequest, request: Request, admin: User = Depends(require_admin)
+):
+    await _hold_limits(request).set_default(
+        _checked_hold_seconds(body.seconds), updated_by=admin.username
+    )
+    return await get_place_timeouts(request)
+
+
+@router.put("/places/{name}/timeout", response_model=PlaceTimeoutsModel)
+async def set_place_timeout(
+    name: str,
+    body: SetPlaceTimeoutRequest,
+    request: Request,
+    admin: User = Depends(require_admin),
+):
+    if _get_client(request).get_place(name) is None:
+        raise HTTPException(status_code=404, detail=f"Place '{name}' not found")
+    limits = _hold_limits(request)
+    if body.seconds is None:
+        await limits.clear_override(name)
+    else:
+        await limits.set_override(
+            name, _checked_hold_seconds(body.seconds), updated_by=admin.username
+        )
+    return await get_place_timeouts(request)
 
 
 @router.put("/places/{name}/tags")

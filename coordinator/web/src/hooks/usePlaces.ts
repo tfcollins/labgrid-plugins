@@ -43,7 +43,8 @@ export function useAcquirePlace() {
 export function useReleasePlace() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (name: string) => api.releasePlace(name),
+    mutationFn: (arg: string | { name: string; force?: boolean }) =>
+      typeof arg === "string" ? api.releasePlace(arg) : api.releasePlace(arg.name, arg.force),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["places"] }),
   });
 }

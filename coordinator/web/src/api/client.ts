@@ -15,6 +15,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return resp.json();
 }
 
+import type { PlaceTimeouts } from "../lib/holdTime";
+
 // Types
 export interface ResourceMatch {
   exporter: string;
@@ -37,6 +39,8 @@ export interface Place {
   changed: number;
   reservation: string | null;
   acquired_username: string | null;
+  /** Epoch seconds when the current holder acquired the place; null while free. */
+  acquired_at?: number | null;
 }
 
 export interface Resource {
@@ -147,8 +151,20 @@ export const api = {
     request(`/places/${name}`, { method: "DELETE" }),
   acquirePlace: (name: string) =>
     request(`/places/${name}/acquire`, { method: "POST" }),
-  releasePlace: (name: string) =>
-    request(`/places/${name}/release`, { method: "POST" }),
+  /** force: admin-only; releases a place held by anyone, including CI or CLI clients. */
+  releasePlace: (name: string, force = false) =>
+    request(`/places/${name}/release${force ? "?force=true" : ""}`, { method: "POST" }),
+  getPlaceTimeouts: () => request<PlaceTimeouts>("/place-timeouts"),
+  setDefaultPlaceTimeout: (seconds: number) =>
+    request<PlaceTimeouts>("/place-timeouts/default", {
+      method: "PUT",
+      body: JSON.stringify({ seconds }),
+    }),
+  setPlaceTimeout: (name: string, seconds: number | null) =>
+    request<PlaceTimeouts>(`/places/${name}/timeout`, {
+      method: "PUT",
+      body: JSON.stringify({ seconds }),
+    }),
   recoverPlace: (name: string, options: RecoverOptions = {}) => {
     const form = new FormData();
     if (options.release) form.set("release", options.release);

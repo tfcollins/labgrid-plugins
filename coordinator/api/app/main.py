@@ -82,6 +82,13 @@ async def lifespan(app: FastAPI):
     place_acq_store = PlaceAcquisitionStore(settings.database_path)
     app.state.place_acq_store = place_acq_store
 
+    from .places.hold_limits import PlaceHoldLimitStore
+
+    place_hold_limits = PlaceHoldLimitStore(
+        settings.database_path, fallback_default_seconds=settings.place_max_hold_seconds
+    )
+    app.state.place_hold_limits = place_hold_limits
+
     from .recordings.store import RecordingStore
 
     rec_store = RecordingStore(settings.database_path)
@@ -163,12 +170,10 @@ async def lifespan(app: FastAPI):
     # this API (matches "<hostname>/<api_name>" or just "<api_name>") but
     # has no corresponding row in our DB is stale (orphaned by a previous
     # container restart) — force release on labgrid.
+    from .places.release import is_api_identity
+
     def _is_our_acquisition(acquired: str | None) -> bool:
-        if not acquired:
-            return False
-        # labgrid usually formats as "<hostname>/<client-name>"; some paths
-        # store just the client-name. Match either.
-        return acquired == settings.api_name or acquired.endswith("/" + settings.api_name)
+        return is_api_identity(acquired, settings.api_name)
 
     try:
         for place in client.get_places():
@@ -193,7 +198,16 @@ async def lifespan(app: FastAPI):
     board_health_scheduler.start()
     app.state.board_health_scheduler = board_health_scheduler
 
+    from .places.hold_enforcer import PlaceHoldEnforcer
+
+    place_hold_enforcer = PlaceHoldEnforcer(
+        client, place_hold_limits, place_acq_store, api_name=settings.api_name, recorder=recorder
+    )
+    place_hold_enforcer.start()
+    app.state.place_hold_enforcer = place_hold_enforcer
+
     yield
+    await place_hold_enforcer.stop()
     await board_health_scheduler.stop()
     retention_task.cancel()
     try:
