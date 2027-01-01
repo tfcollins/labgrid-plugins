@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -97,6 +98,10 @@ async def delete_place(name: str, request: Request, _user: User = Depends(curren
     await _hold_limits(request).clear_override(name)
 
 
+# How long to wait for labgrid to answer an acquire.
+ACQUIRE_TIMEOUT = 30.0
+
+
 @router.post("/places/{name}/acquire")
 async def acquire_place(
     name: str,
@@ -125,11 +130,24 @@ async def acquire_place(
                 logger.warning("Place '%s' was held without an owner; now %s", name, user.username)
             return {"acquired": name, "user": user.username}
         try:
-            await client.acquire_place(name)
+            # Bounded: the place's lock is held, and a call that never returns
+            # would block every later acquire and release of this place.
+            await asyncio.wait_for(client.acquire_place(name), ACQUIRE_TIMEOUT)
         except Exception as e:
+            after = client.get_place(name) if client.connected else None
+            if after is not None and is_api_identity(after.acquired, settings.api_name):
+                # The answer was lost, but labgrid did acquire the place for
+                # the dashboard. Keep the record, or the hold has no owner.
+                logger.warning("Acquire of '%s' reported %r, but the place is acquired", name, e)
+                return {"acquired": name, "user": user.username}
             if created:
                 await place_store.force_release(name)
-            raise HTTPException(status_code=502, detail=f"labgrid acquire failed: {e}") from e
+            detail = (
+                f"labgrid did not answer within {ACQUIRE_TIMEOUT:.0f}s"
+                if isinstance(e, asyncio.TimeoutError)
+                else str(e) or type(e).__name__
+            )
+            raise HTTPException(status_code=502, detail=f"labgrid acquire failed: {detail}") from e
     return {"acquired": name, "user": user.username}
 
 

@@ -214,6 +214,85 @@ def test_acquire_refused_by_labgrid_leaves_no_ownership_record(authed_lifespan_c
     assert c.post("/api/places/rpi-lab1/release").status_code == 403
 
 
+def test_acquire_that_never_answers_fails_and_does_not_block_the_place(
+    authed_lifespan_client, monkeypatch
+):
+    """The place's lock is held during the call; a hung call must let go of it."""
+    import asyncio
+
+    from app.routers import places
+
+    monkeypatch.setattr(places, "ACQUIRE_TIMEOUT", 0.05)
+    c = authed_lifespan_client
+    c.login("alice")
+    coordinator = c.app.state.coordinator
+    real = coordinator.acquire_place
+
+    async def never(name):
+        await asyncio.sleep(3600)
+
+    coordinator.acquire_place = never
+    r = c.post("/api/places/vcu118-lab1/acquire")
+    assert r.status_code == 502
+    assert "did not answer" in r.json()["detail"]
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] is None
+
+    # Nothing is left behind: the next attempt goes through.
+    coordinator.acquire_place = real
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 200
+    assert c.post("/api/places/vcu118-lab1/release").status_code == 200
+
+
+def test_acquire_whose_answer_was_lost_keeps_its_owner(authed_lifespan_client):
+    """labgrid acquired the place but the reply failed: the user still owns it."""
+    c = authed_lifespan_client
+    c.login("alice")
+    coordinator = c.app.state.coordinator
+    real = coordinator.acquire_place
+
+    async def acquire_then_fail(name):
+        await real(name)
+        raise RuntimeError("stream closed")
+
+    coordinator.acquire_place = acquire_then_fail
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 200
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "alice"
+    assert c.post("/api/places/vcu118-lab1/release").status_code == 200
+    assert _holder(c, "vcu118-lab1") is None
+
+
+def test_failed_acquire_while_disconnected_keeps_an_existing_record(authed_lifespan_client):
+    """Without a view of the place nothing is known about the hold: delete nothing."""
+    c = authed_lifespan_client
+    c.login("alice")
+    c.post("/api/places/vcu118-lab1/acquire")
+    coordinator = c.app.state.coordinator
+    coordinator._connected = False
+
+    async def unreachable(name):
+        raise RuntimeError("coordinator unreachable")
+
+    coordinator.acquire_place = unreachable
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 502
+    coordinator._connected = True
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "alice"
+
+
+def test_another_user_can_take_over_a_dashboard_hold_that_lost_its_record(authed_lifespan_client):
+    import asyncio
+
+    c = authed_lifespan_client
+    c.login("alice")
+    c.post("/api/places/vcu118-lab1/acquire")
+    asyncio.run(c.app.state.place_acq_store.force_release("vcu118-lab1"))
+    c.post("/api/auth/logout")
+    c.login("bob")
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 200
+    assert c.app.state.coordinator.acquire_calls == ["vcu118-lab1"]
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "bob"
+    assert c.post("/api/places/vcu118-lab1/release").status_code == 200
+
+
 def test_other_user_cannot_acquire_a_dashboard_hold(authed_lifespan_client):
     c = authed_lifespan_client
     c.login("alice")

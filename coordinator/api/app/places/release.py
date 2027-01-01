@@ -13,10 +13,10 @@ import logging
 
 from .store import PlaceAcquisitionStore
 
-# A release that hangs (for example a sync lost with a dropped stream) must not
-# block its caller forever.
 logger = logging.getLogger(__name__)
 
+# A release that hangs (for example a sync lost with a dropped stream) must not
+# block its caller forever.
 RELEASE_TIMEOUT = 30.0
 
 

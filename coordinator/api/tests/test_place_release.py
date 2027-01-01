@@ -77,8 +77,8 @@ async def test_without_acquired_at_any_hold_by_that_holder_counts(acq):
 
 
 @pytest.mark.asyncio
-async def test_an_acquire_waits_for_a_release_that_is_in_flight(acq):
-    """Both take the place's lock, so the release cannot delete a newer record."""
+async def test_the_place_s_lock_is_held_while_a_release_is_in_flight(acq):
+    """The acquire route takes the same lock, so it waits for the release."""
     import asyncio
 
     client = Client(PlaceModel(name="p", acquired="ci/a", acquired_at=100.0))
