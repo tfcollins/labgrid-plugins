@@ -21,8 +21,20 @@ describe("api.releasePlace", () => {
     expect(url()).toBe("/api/places/tron/release?force=true&expected_holder=ci-host%2Frunner");
   });
 
+  it("sends the acquire time of the hold the admin confirmed", async () => {
+    await api.releasePlace("tron", {
+      force: true,
+      expectedHolder: "host/web-dashboard",
+      expectedAcquiredAt: 1798848000.123456,
+    });
+    expect(url()).toBe(
+      "/api/places/tron/release?force=true&expected_holder=host%2Fweb-dashboard" +
+        "&expected_acquired_at=1798848000.123456",
+    );
+  });
+
   it("never sends an expected holder without force", async () => {
-    await api.releasePlace("tron", { expectedHolder: "ci-host/runner" });
+    await api.releasePlace("tron", { expectedHolder: "ci-host/runner", expectedAcquiredAt: 5 });
     expect(url()).toBe("/api/places/tron/release");
   });
 });

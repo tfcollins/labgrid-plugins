@@ -137,6 +137,7 @@ describe("PlaceDetail", () => {
       expect(api.releasePlace).toHaveBeenCalledWith("vcu118-lab1", {
         force: true,
         expectedHolder: "ci-host/runner",
+        expectedAcquiredAt: expect.any(Number),
       }),
     );
     expect(confirm.mock.calls[0][0]).toContain("ci-host/runner");

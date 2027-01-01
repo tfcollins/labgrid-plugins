@@ -19,7 +19,7 @@ from ..models import (
 )
 from ..netbox import PlaceNetBoxResponse
 from ..places.hold_limits import PlaceHoldLimitStore, validate_hold_seconds
-from ..places.release import is_api_identity, release_hold
+from ..places.release import is_api_identity, release_hold_locked
 from ..places.store import PlaceAcquisitionStore
 
 logger = logging.getLogger(__name__)
@@ -104,16 +104,37 @@ async def acquire_place(
     user: User = Depends(current_user),
 ):
     place_store = _place_store(request)
-    try:
-        await place_store.acquire(name, user.id)
-    except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
-    try:
-        await _get_client(request).acquire_place(name)
-    except Exception as e:
-        await place_store.force_release(name)
-        raise HTTPException(status_code=502, detail=f"labgrid acquire failed: {e}") from e
+    client = _get_client(request)
+    async with place_store.lock(name):
+        place = client.get_place(name) if client.connected else None
+        ours = place is not None and is_api_identity(place.acquired, settings.api_name)
+        if place is not None and not ours:
+            # An ownership record without the dashboard's lock on the place is
+            # a leftover of a hold that has ended; it must not block anyone.
+            await place_store.force_release(name)
+        try:
+            _, created = await place_store.claim(name, user.id)
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e)) from e
+        if ours:
+            # The dashboard's session already holds the place: the caller
+            # acquired it before (a repeated request), or the hold had lost
+            # its record and the caller takes it over. Asking labgrid again
+            # would only be refused.
+            if created:
+                logger.warning("Place '%s' was held without an owner; now %s", name, user.username)
+            return {"acquired": name, "user": user.username}
+        try:
+            await client.acquire_place(name)
+        except Exception as e:
+            if created:
+                await place_store.force_release(name)
+            raise HTTPException(status_code=502, detail=f"labgrid acquire failed: {e}") from e
     return {"acquired": name, "user": user.username}
+
+
+def _same_time(a: float | None, b: float | None) -> bool:
+    return a is not None and b is not None and abs(a - b) < 1e-3
 
 
 @router.post("/places/{name}/release")
@@ -123,60 +144,70 @@ async def release_place(
     user: User = Depends(current_user),
     force: bool = False,
     expected_holder: str | None = None,
+    expected_acquired_at: float | None = None,
 ):
     """Release a place.
 
     Without ``force`` only the dashboard user who acquired the place may release
-    it. With ``force`` an admin releases it for any holder; ``expected_holder``
-    makes that conditional on who the admin saw holding it.
+    it. With ``force`` an admin releases it for any holder. ``expected_holder``
+    and ``expected_acquired_at`` make that conditional on the hold the admin
+    saw: the holder name alone cannot tell two dashboard users apart.
     """
     place_store = _place_store(request)
     client = _get_client(request)
 
     if force and user.role != "admin":
         raise HTTPException(status_code=403, detail="force release requires admin")
-    place = client.get_place(name)
-    if place is None:
-        raise HTTPException(status_code=404, detail=f"Place '{name}' not found")
-    holder = place.acquired
-    owner = await place_store.get(name)
 
-    if force:
-        if not holder:
-            # Nothing to release on labgrid; drop a leftover ownership record.
-            await place_store.force_release(name)
-            raise HTTPException(status_code=409, detail=f"place '{name}' is not acquired")
-        if expected_holder is not None and holder != expected_holder:
-            raise HTTPException(
-                status_code=409,
-                detail=f"place '{name}' is now held by {holder}, not {expected_holder}",
+    async with place_store.lock(name):
+        owner = await place_store.get(name)
+        # Read after the last await, so the decision below and the release
+        # request are made on the same view of the place.
+        place = client.get_place(name)
+        if place is None:
+            raise HTTPException(status_code=404, detail=f"Place '{name}' not found")
+        holder = place.acquired
+
+        if force:
+            if not holder:
+                # Nothing to release on labgrid; drop a leftover ownership record.
+                await place_store.force_release(name)
+                raise HTTPException(status_code=409, detail=f"place '{name}' is not acquired")
+            if expected_holder is not None and holder != expected_holder:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"place '{name}' is now held by {holder}, not {expected_holder}",
+                )
+            if expected_acquired_at is not None and not _same_time(
+                place.acquired_at, expected_acquired_at
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"place '{name}' was released and acquired again; check who holds it now",
+                )
+        else:
+            # labgrid releases a place for whoever asks, so ownership is decided
+            # here: only the dashboard user on record may release.
+            if owner is None and not holder:
+                raise HTTPException(status_code=409, detail=f"place '{name}' is not acquired")
+            if owner is None or owner.user_id != user.id:
+                raise HTTPException(status_code=403, detail="not the owner")
+            if not is_api_identity(holder, settings.api_name):
+                # The record is stale: the dashboard's lock is gone and the place
+                # is free or held by someone else. Clear the record, touch nothing.
+                await place_store.release(name, user_id=user.id)
+                return {"released": name}
+
+        try:
+            released = await release_hold_locked(
+                client, place_store, name, holder=holder, acquired_at=place.acquired_at
             )
-    else:
-        # labgrid releases a place for whoever asks, so ownership is decided
-        # here: only the dashboard user on record may release.
-        if owner is None and not holder:
-            raise HTTPException(status_code=409, detail=f"place '{name}' is not acquired")
-        if owner is None or owner.user_id != user.id:
-            raise HTTPException(status_code=403, detail="not the owner")
-        if not is_api_identity(holder, settings.api_name):
-            # The record is stale: the dashboard's lock is gone and the place
-            # is free or held by someone else. Clear the record, touch nothing.
-            await place_store.release(name, user_id=user.id)
-            return {"released": name}
-
-    try:
-        released = await release_hold(
-            client,
-            place_store,
-            name,
-            holder=holder,
-            acquired_at=place.acquired_at if force else None,
-        )
-    except Exception as e:
-        # Don't lie to the caller about success: surface the failure so they
-        # can retry or escalate. The ownership record is kept.
-        logger.warning("labgrid release failed for %s: %s", name, e)
-        raise HTTPException(status_code=502, detail=f"labgrid release failed: {e}") from e
+        except Exception as e:
+            # Don't lie to the caller about success: surface the failure so they
+            # can retry or escalate. The ownership record is kept.
+            logger.warning("labgrid release failed for %s: %s", name, e)
+            detail = str(e) or type(e).__name__
+            raise HTTPException(status_code=502, detail=f"labgrid release failed: {detail}") from e
     if not released:
         raise HTTPException(
             status_code=409, detail=f"place '{name}' changed hands before it could be released"

@@ -114,6 +114,144 @@ def test_failed_labgrid_release_keeps_the_ownership_record(authed_lifespan_clien
     assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "alice"
 
 
+def test_force_release_refused_when_another_dashboard_user_holds_it_now(authed_lifespan_client):
+    """All dashboard holds share one holder name; the acquire time tells them apart."""
+    c = authed_lifespan_client
+    c.login("alice")
+    c.post("/api/places/vcu118-lab1/acquire")
+    seen = c.get("/api/places/vcu118-lab1").json()
+    # alice releases and bob acquires while the admin still looks at alice's hold.
+    c.post("/api/places/vcu118-lab1/release")
+    c.post("/api/auth/logout")
+    c.login("bob")
+    c.post("/api/places/vcu118-lab1/acquire")
+    c.app.state.coordinator._places["vcu118-lab1"].acquired_at = seen["acquired_at"] + 30
+    c.post("/api/auth/logout")
+    c.login("rooty", role="admin")
+    c.app.state.coordinator.release_calls.clear()
+
+    stale = {
+        "force": "true",
+        "expected_holder": seen["acquired"],
+        "expected_acquired_at": seen["acquired_at"],
+    }
+    assert seen["acquired"] == API_HOLDER
+    r = c.post("/api/places/vcu118-lab1/release", params=stale)
+    assert r.status_code == 409
+    assert c.app.state.coordinator.release_calls == []
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "bob"
+
+    now = c.get("/api/places/vcu118-lab1").json()
+    fresh = {**stale, "expected_acquired_at": now["acquired_at"]}
+    assert c.post("/api/places/vcu118-lab1/release", params=fresh).status_code == 200
+    assert _holder(c, "vcu118-lab1") is None
+
+
+def test_release_reports_a_place_that_changed_hands_at_the_last_moment(authed_lifespan_client):
+    c = authed_lifespan_client
+    c.login("rooty", role="admin")
+    coordinator = c.app.state.coordinator
+    real = coordinator.get_place
+    reads = []
+
+    def get_place(name):
+        place = real(name)
+        reads.append(name)
+        if len(reads) == 2 and place is not None:
+            # Second read, by the release itself: a new job has the place.
+            place.acquired = "ci-host/new-job"
+        return place
+
+    coordinator.get_place = get_place
+    r = c.post("/api/places/rpi-lab1/release", params={"force": "true"})
+    assert r.status_code == 409
+    assert "changed hands" in r.json()["detail"]
+    assert coordinator.release_calls == []
+
+
+def test_release_that_times_out_says_so(authed_lifespan_client, monkeypatch):
+    import asyncio
+
+    from app.places import release
+
+    monkeypatch.setattr(release, "RELEASE_TIMEOUT", 0.05)
+    c = authed_lifespan_client
+    c.login("rooty", role="admin")
+
+    async def never(name, fromuser=None):
+        await asyncio.sleep(3600)
+
+    c.app.state.coordinator.release_place = never
+    r = c.post("/api/places/rpi-lab1/release", params={"force": "true"})
+    assert r.status_code == 502
+    assert "did not answer" in r.json()["detail"]
+
+
+# --- acquire -----------------------------------------------------------------
+
+
+def test_acquiring_twice_keeps_the_place_releasable(authed_lifespan_client):
+    """A double click must not leave the user locked out of their own place."""
+    c = authed_lifespan_client
+    c.login("alice")
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 200
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 200
+    # labgrid was asked once; a second request would have been refused.
+    assert c.app.state.coordinator.acquire_calls == ["vcu118-lab1"]
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "alice"
+    assert c.post("/api/places/vcu118-lab1/release").status_code == 200
+    assert _holder(c, "vcu118-lab1") is None
+
+
+def test_acquire_refused_by_labgrid_leaves_no_ownership_record(authed_lifespan_client):
+    c = authed_lifespan_client
+    c.login("bob")
+    r = c.post("/api/places/rpi-lab1/acquire")  # held by "alice" outside the dashboard
+    assert r.status_code == 502
+    assert _holder(c, "rpi-lab1") == "alice"
+    assert c.get("/api/places/rpi-lab1").json()["acquired_username"] is None
+    # ...so it does not look like bob's place to the release route either.
+    assert c.post("/api/places/rpi-lab1/release").status_code == 403
+
+
+def test_other_user_cannot_acquire_a_dashboard_hold(authed_lifespan_client):
+    c = authed_lifespan_client
+    c.login("alice")
+    c.post("/api/places/vcu118-lab1/acquire")
+    c.post("/api/auth/logout")
+    c.login("bob")
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 409
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "alice"
+
+
+def test_leftover_record_of_an_ended_hold_does_not_block_the_next_user(authed_lifespan_client):
+    """labgrid released alice's hold but her record stayed behind."""
+    c = authed_lifespan_client
+    c.login("alice")
+    c.post("/api/places/vcu118-lab1/acquire")
+    place = c.app.state.coordinator._places["vcu118-lab1"]
+    place.acquired = None
+    place.acquired_at = None
+    c.post("/api/auth/logout")
+    c.login("bob")
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 200
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "bob"
+    assert c.post("/api/places/vcu118-lab1/release").status_code == 200
+
+
+def test_dashboard_hold_that_lost_its_record_can_be_taken_over(authed_lifespan_client):
+    c = authed_lifespan_client
+    c.login("alice")
+    c.post("/api/places/vcu118-lab1/acquire")
+    import asyncio
+
+    asyncio.run(c.app.state.place_acq_store.force_release("vcu118-lab1"))
+    assert c.post("/api/places/vcu118-lab1/release").status_code == 403
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 200
+    assert c.post("/api/places/vcu118-lab1/release").status_code == 200
+    assert _holder(c, "vcu118-lab1") is None
+
+
 @pytest.mark.parametrize("value", ["8", "-1", "1799", str(31 * 86400)])
 def test_configured_default_outside_the_accepted_range_is_rejected(monkeypatch, value):
     monkeypatch.setenv("LG_PLACE_MAX_HOLD_SECONDS", value)

@@ -46,7 +46,11 @@ export function useReleasePlace() {
     mutationFn: (arg: string | ({ name: string } & ReleaseOptions)) =>
       typeof arg === "string"
         ? api.releasePlace(arg)
-        : api.releasePlace(arg.name, { force: arg.force, expectedHolder: arg.expectedHolder }),
+        : api.releasePlace(arg.name, {
+            force: arg.force,
+            expectedHolder: arg.expectedHolder,
+            expectedAcquiredAt: arg.expectedAcquiredAt,
+          }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["places"] }),
   });
 }

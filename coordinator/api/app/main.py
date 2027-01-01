@@ -151,19 +151,14 @@ async def lifespan(app: FastAPI):
     app.state.coordinator = client
     await client.start()
 
-    from .places.release import is_api_identity, release_hold
+    from .places.release import is_api_identity, release_graced_hold
 
-    async def _on_grace_expired(place: str, _resource: str) -> None:
+    async def _on_grace_expired(place: str, _resource: str, hold=None) -> None:
         """A dashboard user's console went away: give up the place they held."""
         try:
-            lg_place = client.get_place(place)
-            holder = lg_place.acquired if lg_place else None
-            if is_api_identity(holder, settings.api_name):
-                await release_hold(client, place_acq_store, place, holder=holder)
-            else:
-                # The dashboard no longer holds the labgrid lock (released, or
-                # held by someone else now); only its own record is stale.
-                await place_acq_store.force_release(place)
+            await release_graced_hold(
+                client, place_acq_store, place, api_name=settings.api_name, hold=hold
+            )
         except Exception as e:
             logger.warning("release on grace expired failed for %s: %s", place, e)
 

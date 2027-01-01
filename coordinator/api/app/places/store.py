@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 
@@ -30,8 +31,22 @@ def _row(r) -> Acquisition:
 class PlaceAcquisitionStore:
     def __init__(self, db_path: str):
         self.db_path = db_path
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def lock(self, place_name: str) -> asyncio.Lock:
+        """Serialises acquire and release of one place within this API process.
+
+        Held from the first look at a place's ownership until labgrid has
+        answered, so a release never sees (or deletes) the record of an acquire
+        that is still on its way to labgrid, and the other way round.
+        """
+        return self._locks.setdefault(place_name, asyncio.Lock())
 
     async def acquire(self, place_name: str, user_id: int) -> Acquisition:
+        return (await self.claim(place_name, user_id))[0]
+
+    async def claim(self, place_name: str, user_id: int) -> tuple[Acquisition, bool]:
+        """Record *user_id* as the owner; the flag says whether this call created the record."""
         now = time.time()
         async with aiosqlite.connect(self.db_path) as conn:
             cur = await conn.execute(
@@ -60,7 +75,7 @@ class PlaceAcquisitionStore:
                 "FROM place_acquisitions WHERE place_name = ?",
                 (place_name,),
             )
-            return _row(await cur.fetchone())
+            return _row(await cur.fetchone()), row is None
 
     async def release(self, place_name: str, *, user_id: int) -> None:
         async with aiosqlite.connect(self.db_path) as conn:
@@ -75,15 +90,9 @@ class PlaceAcquisitionStore:
             await conn.execute("DELETE FROM place_acquisitions WHERE place_name = ?", (place_name,))
             await conn.commit()
 
-    async def force_release(self, place_name: str, *, acquired_before: float | None = None) -> None:
-        """Drop the ownership record; with *acquired_before*, only one that old or older."""
-        sql = "DELETE FROM place_acquisitions WHERE place_name = ?"
-        params: tuple = (place_name,)
-        if acquired_before is not None:
-            sql += " AND acquired_at <= ?"
-            params += (acquired_before,)
+    async def force_release(self, place_name: str) -> None:
         async with aiosqlite.connect(self.db_path) as conn:
-            await conn.execute(sql, params)
+            await conn.execute("DELETE FROM place_acquisitions WHERE place_name = ?", (place_name,))
             await conn.commit()
 
     async def get(self, place_name: str) -> Acquisition | None:

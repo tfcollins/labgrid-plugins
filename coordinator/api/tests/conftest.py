@@ -41,6 +41,7 @@ class MockCoordinatorClient:
         self._resources: list[ResourceModel] = []
         self._reservations: list[ReservationModel] = []
         self.release_calls: list[tuple[str, str | None]] = []
+        self.acquire_calls: list[str] = []
 
     @property
     def connected(self) -> bool:
@@ -93,7 +94,10 @@ class MockCoordinatorClient:
 
     async def acquire_place(self, name: str):
         # labgrid records the API's own session as "<hostname>/<client name>".
+        self.acquire_calls.append(name)
         if name in self._places:
+            if self._places[name].acquired:
+                raise RuntimeError(f"Place {name} is already acquired")
             self._places[name].acquired = API_HOLDER
             self._places[name].acquired_at = time.time()
 

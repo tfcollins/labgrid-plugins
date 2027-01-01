@@ -92,29 +92,37 @@ export default function PlaceDetail() {
     [place, reservations],
   );
 
+  // The API can refuse either one (someone else got there first, not the
+  // owner any more); say so and show the place as it is now.
+  const onHoldChangeFailed = (title: string) => (e: unknown) => {
+    qc.invalidateQueries({ queryKey: ["place", name] });
+    toast({ status: "error", title, description: e instanceof Error ? e.message : String(e) });
+  };
   const acquireM = useMutation({
     mutationFn: () => api.acquirePlace(name),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["place", name] }),
+    onError: onHoldChangeFailed("Acquire failed"),
   });
   const releaseM = useMutation({
     mutationFn: () => api.releasePlace(name),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["place", name] }),
+    onError: onHoldChangeFailed("Release failed"),
   });
   const forceReleaseM = useMutation({
-    // Name the holder the admin confirmed, so a place that changed hands since
+    // Name the hold the admin confirmed, so a place that changed hands since
     // the page last refreshed is refused instead of released.
-    mutationFn: (expectedHolder: string) => api.releasePlace(name, { force: true, expectedHolder }),
+    mutationFn: (seen: { holder: string; acquiredAt: number | null }) =>
+      api.releasePlace(name, {
+        force: true,
+        expectedHolder: seen.holder,
+        expectedAcquiredAt: seen.acquiredAt,
+      }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["place", name] });
       qc.invalidateQueries({ queryKey: ["places"] });
       toast({ status: "success", title: "Place released" });
     },
-    onError: (e: unknown) =>
-      toast({
-        status: "error",
-        title: "Force release failed",
-        description: e instanceof Error ? e.message : String(e),
-      }),
+    onError: onHoldChangeFailed("Force release failed"),
   });
 
   const addMatchM = useMutation({
@@ -226,7 +234,7 @@ export default function PlaceDetail() {
           `Anything they are running on the board loses it.`,
       )
     ) {
-      forceReleaseM.mutate(holder!);
+      forceReleaseM.mutate({ holder: holder!, acquiredAt: place.acquired_at ?? null });
     }
   };
   const canEdit = user != null && (owner == null || isOwner || user.role === "admin");

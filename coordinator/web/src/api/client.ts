@@ -81,7 +81,9 @@ export interface HealthStatus {
 
 export interface ReleaseOptions {
   force?: boolean;
+  /** The holder and acquire time the admin saw when confirming a force release. */
   expectedHolder?: string;
+  expectedAcquiredAt?: number | null;
 }
 
 export interface RecoverOptions {
@@ -159,12 +161,16 @@ export const api = {
   /**
    * Without options, releases the caller's own dashboard hold.
    * force: admin-only; releases a place held by anyone, including CI or CLI clients.
-   * expectedHolder: with force, refuse (409) unless that holder still has the place.
+   * expectedHolder / expectedAcquiredAt: with force, refuse (409) unless that
+   * same hold is still in place. The acquire time matters because every
+   * dashboard user's hold carries the same holder name.
    */
   releasePlace: (name: string, options: ReleaseOptions = {}) => {
     const params = new URLSearchParams();
     if (options.force) params.set("force", "true");
     if (options.force && options.expectedHolder) params.set("expected_holder", options.expectedHolder);
+    if (options.force && options.expectedAcquiredAt != null)
+      params.set("expected_acquired_at", String(options.expectedAcquiredAt));
     const qs = params.toString();
     return request(`/places/${name}/release${qs ? `?${qs}` : ""}`, { method: "POST" });
   },

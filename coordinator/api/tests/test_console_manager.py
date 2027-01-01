@@ -51,10 +51,18 @@ async def test_grace_timer_drops_after_timeout(echo_server):
     m = ConsoleManager(grace_seconds=0.1)
     s = await m.get_or_create("p", "r", host=host, port=port)
     expired = asyncio.Event()
-    m.on_grace_expired = lambda place, _: expired.set()
-    m.arm_grace("p", "r")
+    seen = []
+
+    def on_expired(place, resource, hold):
+        seen.append((place, resource, hold))
+        expired.set()
+
+    m.on_grace_expired = on_expired
+    m.arm_grace("p", "r", hold=(7, 123.0))
     await asyncio.wait_for(expired.wait(), timeout=1.0)
     assert s.is_closed
+    # The hold the console was opened under comes back with the expiry.
+    assert seen == [("p", "r", (7, 123.0))]
     await m.shutdown()
 
 

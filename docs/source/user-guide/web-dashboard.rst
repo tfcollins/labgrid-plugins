@@ -78,8 +78,9 @@ acquired unless its tags, comment or matches were edited since.
 
 Admins also get a **Force release** button on a held place (on its detail page
 and in the Places table) to release it at once, whoever holds it. The request
-names the holder the admin confirmed; if the place changed hands in the
-meantime it is refused rather than releasing the new holder.
+names the hold the admin confirmed (holder and acquire time); if the place
+changed hands in the meantime it is refused rather than releasing the new
+holder.
 
 A plain **Release** only works for the dashboard user who acquired the place.
 Everyone else, admins included, has to use Force release, and a place held from

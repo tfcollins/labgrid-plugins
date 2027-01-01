@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   /** Dashboard user who owns the hold on "p-held"; null = held from outside. */
   heldBy: null as string | null,
   release: vi.fn(),
+  acquire: vi.fn(),
 }));
 
 vi.mock("../../api/ws", () => ({ useWebSocket: () => {} }));
@@ -27,7 +28,7 @@ vi.mock("../../hooks/usePlaces", () => ({
     ],
   }),
   useDeletePlace: () => ({ mutate: vi.fn() }),
-  useAcquirePlace: () => ({ mutateAsync: vi.fn() }),
+  useAcquirePlace: () => ({ mutateAsync: state.acquire }),
   useReleasePlace: () => ({ mutateAsync: state.release }),
 }));
 vi.mock("../../hooks/usePlaceTimeouts", () => ({
@@ -60,6 +61,7 @@ describe("Places", () => {
     state.user = null;
     state.heldBy = null;
     state.release.mockReset();
+    state.acquire.mockReset();
   });
   it("shows how long a place has been held and when it is released", () => {
     render(wrap(<Places />));
@@ -101,9 +103,22 @@ describe("Places", () => {
         name: "p-held",
         force: true,
         expectedHolder: "travis",
+        expectedAcquiredAt: 1_700_000_000 - 3 * 3600,
       }),
     );
     confirm.mockRestore();
+  });
+  it("sends one acquire for a double click", async () => {
+    state.user = { username: "alice", role: "user" };
+    let finish!: () => void;
+    state.acquire.mockImplementation(() => new Promise<void>((resolve) => (finish = resolve)));
+    render(wrap(<Places />));
+    const button = screen.getByRole("button", { name: "Acquire" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(state.acquire).toHaveBeenCalledTimes(1);
+    finish();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Acquire" })).not.toBeDisabled());
   });
   it("renders status pills with the expected labels", () => {
     render(wrap(<Places />));
