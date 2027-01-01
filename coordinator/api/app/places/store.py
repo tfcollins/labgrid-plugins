@@ -37,8 +37,9 @@ class PlaceAcquisitionStore:
         """Serialises acquire and release of one place within this API process.
 
         Held from the first look at a place's ownership until labgrid has
-        answered, so a release never sees (or deletes) the record of an acquire
-        that is still on its way to labgrid, and the other way round.
+        answered or the wait for it has run out, so a release does not see (or
+        delete) the record of an acquire that is on its way to labgrid, and
+        the other way round.
         """
         return self._locks.setdefault(place_name, asyncio.Lock())
 

@@ -296,6 +296,100 @@ def test_acquire_that_completes_after_the_timeout_belongs_to_the_user(
     assert _holder(c, "vcu118-lab1") is None
 
 
+def _wait_until(condition, seconds=5.0):
+    import time
+
+    deadline = time.time() + seconds
+    while not condition() and time.time() < deadline:
+        time.sleep(0.02)
+    return condition()
+
+
+def test_acquire_that_fails_after_the_timeout_leaves_no_record(authed_lifespan_client, monkeypatch):
+    """A CI job got the place first; the user must not keep a record for it."""
+    import asyncio
+
+    from app.routers import places
+
+    monkeypatch.setattr(places, "ACQUIRE_TIMEOUT", 0.05)
+    c = authed_lifespan_client
+    c.login("alice")
+    coordinator = c.app.state.coordinator
+    gate = {"open": False}
+
+    async def refused_late(name):
+        while not gate["open"]:
+            await asyncio.sleep(0.01)
+        raise RuntimeError(f"Place {name} is already acquired")
+
+    coordinator.acquire_place = refused_late
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 502
+    assert _record(c, "vcu118-lab1") is not None
+    coordinator._places["vcu118-lab1"].acquired = "ci-host/runner"
+    gate["open"] = True
+
+    assert _wait_until(lambda: _record(c, "vcu118-lab1") is None)
+    assert _holder(c, "vcu118-lab1") == "ci-host/runner"
+    assert coordinator.release_calls == []
+
+
+def test_record_of_an_acquire_that_is_never_answered_is_given_up(
+    authed_lifespan_client, monkeypatch
+):
+    import asyncio
+
+    from app.routers import places
+
+    monkeypatch.setattr(places, "ACQUIRE_TIMEOUT", 0.05)
+    monkeypatch.setattr(places, "LATE_ACQUIRE_WAIT", 0.1)
+    c = authed_lifespan_client
+    c.login("alice")
+
+    async def never(name):
+        await asyncio.sleep(3600)
+
+    c.app.state.coordinator.acquire_place = never
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 502
+    assert _wait_until(lambda: _record(c, "vcu118-lab1") is None)
+    assert _holder(c, "vcu118-lab1") is None
+
+
+def test_follow_up_of_a_late_acquire_leaves_a_newer_record_alone(
+    authed_lifespan_client, monkeypatch
+):
+    """bob acquired while alice's timed-out request was still pending."""
+    import asyncio
+
+    from app.routers import places
+
+    monkeypatch.setattr(places, "ACQUIRE_TIMEOUT", 0.05)
+    c = authed_lifespan_client
+    c.login("alice")
+    coordinator = c.app.state.coordinator
+    real = coordinator.acquire_place
+    gate = {"open": False}
+    settled = {"done": False}
+
+    async def refused_late(name):
+        while not gate["open"]:
+            await asyncio.sleep(0.01)
+        settled["done"] = True
+        raise RuntimeError(f"Place {name} is already acquired")
+
+    coordinator.acquire_place = refused_late
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 502
+    coordinator.acquire_place = real
+    c.post("/api/auth/logout")
+    c.login("bob")
+    assert c.post("/api/places/vcu118-lab1/acquire").status_code == 200
+
+    gate["open"] = True
+    assert _wait_until(lambda: settled["done"])
+    assert not _wait_until(lambda: _record(c, "vcu118-lab1") is None, seconds=0.3)
+    assert c.get("/api/places/vcu118-lab1").json()["acquired_username"] == "bob"
+    assert c.post("/api/places/vcu118-lab1/release").status_code == 200
+
+
 def test_acquire_whose_answer_was_lost_keeps_its_owner(authed_lifespan_client):
     """labgrid acquired the place but the reply failed: the user still owns it."""
     c = authed_lifespan_client

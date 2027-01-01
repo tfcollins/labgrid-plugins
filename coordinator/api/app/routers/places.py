@@ -102,17 +102,54 @@ async def delete_place(name: str, request: Request, _user: User = Depends(curren
 ACQUIRE_TIMEOUT = 30.0
 
 
-def _log_late_acquire(name: str):
-    def done(call: asyncio.Future) -> None:
-        if call.cancelled():
-            return
-        error = call.exception()
-        if error is None:
-            logger.warning("Acquire of '%s' completed after its request timed out", name)
-        else:
-            logger.warning("Acquire of '%s' failed after its request timed out: %s", name, error)
+# How long a timed-out acquire is followed before its record is given up on.
+LATE_ACQUIRE_WAIT = 300.0
 
-    return done
+# Follow-ups of acquires that outlived their request. Referenced here so they
+# are not garbage collected while they wait.
+_late_acquires: set[asyncio.Future] = set()
+
+
+def _retrieve_exception(call: asyncio.Future) -> None:
+    """Keeps asyncio from reporting a failure nobody waited for; it is handled elsewhere."""
+    if not call.cancelled():
+        call.exception()
+
+
+async def _settle_late_acquire(
+    call: asyncio.Future,
+    place_store: PlaceAcquisitionStore,
+    client,
+    name: str,
+    record: tuple[int, float],
+) -> None:
+    """Follow an acquire whose request timed out.
+
+    The ownership record was kept for the case that labgrid completes the
+    acquire. If it turns out not to, the record has to go: the console route
+    trusts it, and the place may by then be held by someone else.
+    """
+    done, _ = await asyncio.wait({call}, timeout=LATE_ACQUIRE_WAIT)
+    if not done:
+        outcome = f"still unanswered after {LATE_ACQUIRE_WAIT:.0f}s"
+    elif call.cancelled():
+        outcome = "was cancelled"
+    elif call.exception() is not None:
+        outcome = f"failed: {call.exception()}"
+    else:
+        outcome = "completed"
+    logger.warning("Acquire of '%s' %s, after its request timed out", name, outcome)
+
+    async with place_store.lock(name):
+        current = await place_store.get(name)
+        if current is None or (current.user_id, current.acquired_at) != record:
+            return  # released, or claimed anew, in the meantime
+        place = client.get_place(name) if client.connected else None
+        if place is not None and not is_api_identity(place.acquired, settings.api_name):
+            logger.warning(
+                "Dropping the ownership record of '%s': the acquire did not happen", name
+            )
+            await place_store.force_release(name)
 
 
 @router.post("/places/{name}/acquire")
@@ -131,7 +168,7 @@ async def acquire_place(
             # a leftover of a hold that has ended; it must not block anyone.
             await place_store.force_release(name)
         try:
-            _, created = await place_store.claim(name, user.id)
+            record, created = await place_store.claim(name, user.id)
         except ValueError as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
         if ours:
@@ -147,21 +184,28 @@ async def acquire_place(
         # Shielded, because cancelling the request can stop labgrid halfway
         # through: the place taken for the dashboard but never announced.
         call = asyncio.ensure_future(client.acquire_place(name))
+        call.add_done_callback(_retrieve_exception)
         try:
             await asyncio.wait_for(asyncio.shield(call), ACQUIRE_TIMEOUT)
         except Exception as e:
+            timed_out = not call.done()
             after = client.get_place(name) if client.connected else None
             if after is not None and is_api_identity(after.acquired, settings.api_name):
                 # The answer was lost, but labgrid did acquire the place for
                 # the dashboard. Keep the record, or the hold has no owner.
                 logger.warning("Acquire of '%s' reported %r, but the place is acquired", name, e)
                 return {"acquired": name, "user": user.username}
-            if isinstance(e, asyncio.TimeoutError):
-                # The request is still on its way. Keep the record: if labgrid
-                # completes the acquire, the place is this user's; if it does
-                # not, a record without a hold is ignored and dropped by the
-                # next acquire.
-                call.add_done_callback(_log_late_acquire(name))
+            if timed_out:
+                # The request is still on its way. Keep the record for now: if
+                # labgrid completes the acquire, the place is this user's. The
+                # follow-up drops the record if it does not.
+                follow_up = asyncio.ensure_future(
+                    _settle_late_acquire(
+                        call, place_store, client, name, (record.user_id, record.acquired_at)
+                    )
+                )
+                _late_acquires.add(follow_up)
+                follow_up.add_done_callback(_late_acquires.discard)
                 raise HTTPException(
                     status_code=502,
                     detail=(
