@@ -110,4 +110,6 @@ async def console_ws(websocket: WebSocket, place_name: str, resource_name: str):
     except Exception as e:
         logger.warning("console run error: %s", e)
     finally:
-        mgr.arm_grace(place_name, resource_name)
+        # Tie the timer to this user's hold: by the time it fires the place
+        # may have been released and acquired by someone else.
+        mgr.arm_grace(place_name, resource_name, hold=(acq.user_id, acq.acquired_at))

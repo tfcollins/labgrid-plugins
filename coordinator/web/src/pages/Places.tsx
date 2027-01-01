@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import React from "react";
 import {
   Box,
@@ -52,8 +52,10 @@ interface PlacesTableProps {
   expandedPlace: string | null;
   onToggleExpand: (name: string) => void;
   onToggleAcquire: (place: Place) => void;
-  /** True when releasing this place means an admin overriding another holder. */
-  needsForce: (place: Place) => boolean;
+  /** Places with an acquire or release request in flight. */
+  pendingPlaces: ReadonlySet<string>;
+  /** Which release, if any, the signed-in user may perform on a held place. */
+  releaseAction: (place: Place) => "release" | "force" | null;
   onDelete: (name: string) => void;
   emptyMessage: string;
   density: "comfortable" | "compact";
@@ -70,7 +72,8 @@ function PlacesTable({
   expandedPlace,
   onToggleExpand,
   onToggleAcquire,
-  needsForce,
+  pendingPlaces,
+  releaseAction,
   onDelete,
   emptyMessage,
   density,
@@ -155,14 +158,23 @@ function PlacesTable({
                   </Td>
                   <Td>
                     <HStack spacing={2}>
-                      <Button
-                        size="xs"
-                        colorScheme={!place.acquired ? "green" : needsForce(place) ? "red" : "orange"}
-                        variant="outline"
-                        onClick={() => onToggleAcquire(place)}
-                      >
-                        {!place.acquired ? "Acquire" : needsForce(place) ? "Force release" : "Release"}
-                      </Button>
+                      {(!place.acquired || releaseAction(place)) && (
+                        <Button
+                          size="xs"
+                          colorScheme={
+                            !place.acquired ? "green" : releaseAction(place) === "force" ? "red" : "orange"
+                          }
+                          variant="outline"
+                          isLoading={pendingPlaces.has(place.name)}
+                          onClick={() => onToggleAcquire(place)}
+                        >
+                          {!place.acquired
+                            ? "Acquire"
+                            : releaseAction(place) === "force"
+                              ? "Force release"
+                              : "Release"}
+                        </Button>
+                      )}
                       <IconButton
                         aria-label="Delete"
                         icon={<MdDelete />}
@@ -258,10 +270,17 @@ export default function Places() {
   const { data: timeouts } = usePlaceTimeouts();
   const now = useNowSeconds();
 
-  // An admin releasing a place someone else holds (another dashboard user, a CI
-  // runner, a command-line client) has to force it; the plain release is owner-only.
-  const needsForce = (place: Place) =>
-    !!place.acquired && user?.role === "admin" && place.acquired_username !== user.username;
+  // What the signed-in user may do with a held place. The API enforces the same
+  // rules; this only decides which button to offer.
+  //  - "release": the user's own dashboard hold.
+  //  - "force": an admin overriding any other holder (another dashboard user, a
+  //    CI runner, a command-line client).
+  //  - null: someone else's hold and not an admin, so nothing to offer.
+  const releaseAction = (place: Place): "release" | "force" | null => {
+    if (!place.acquired || !user) return null;
+    if (place.acquired_username === user.username) return "release";
+    return user.role === "admin" ? "force" : null;
+  };
   const [density, setDensity] = useState<"comfortable" | "compact">(
     () => (localStorage.getItem("places-density") as "comfortable" | "compact") || "comfortable",
   );
@@ -284,18 +303,33 @@ export default function Places() {
     return { livePlaces: live, offlinePlaces: offline };
   }, [places, placeToExporters]);
 
+  // Places with an acquire or release on its way; a second click is ignored.
+  const [pendingPlaces, setPendingPlaces] = useState<ReadonlySet<string>>(new Set());
+  const inFlight = useRef(new Set<string>());
+
   const handleToggleAcquire = async (place: Place) => {
+    if (inFlight.current.has(place.name)) return;
+    inFlight.current.add(place.name);
+    setPendingPlaces(new Set(inFlight.current));
     try {
       if (!place.acquired) {
         await acquirePlace.mutateAsync(place.name);
-      } else if (needsForce(place)) {
+        return;
+      }
+      const action = releaseAction(place);
+      if (action === "force") {
         const confirmed = window.confirm(
           `Force release ${place.name}? It is held by ${place.acquired_username ?? place.acquired}. ` +
             `Anything they are running on the board loses it.`,
         );
         if (!confirmed) return;
-        await releasePlace.mutateAsync({ name: place.name, force: true });
-      } else {
+        await releasePlace.mutateAsync({
+          name: place.name,
+          force: true,
+          expectedHolder: place.acquired,
+          expectedAcquiredAt: place.acquired_at ?? null,
+        });
+      } else if (action === "release") {
         await releasePlace.mutateAsync(place.name);
       }
     } catch (e) {
@@ -305,6 +339,9 @@ export default function Places() {
         status: "error",
         duration: 3000,
       });
+    } finally {
+      inFlight.current.delete(place.name);
+      setPendingPlaces(new Set(inFlight.current));
     }
   };
 
@@ -388,7 +425,8 @@ export default function Places() {
             expandedPlace={expandedPlace}
             onToggleExpand={handleToggleExpand}
             onToggleAcquire={handleToggleAcquire}
-            needsForce={needsForce}
+            pendingPlaces={pendingPlaces}
+            releaseAction={releaseAction}
             timeouts={timeouts}
             now={now}
             onDelete={(name) => deletePlace.mutate(name)}
@@ -431,7 +469,8 @@ export default function Places() {
             expandedPlace={expandedPlace}
             onToggleExpand={handleToggleExpand}
             onToggleAcquire={handleToggleAcquire}
-            needsForce={needsForce}
+            pendingPlaces={pendingPlaces}
+            releaseAction={releaseAction}
             timeouts={timeouts}
             now={now}
             onDelete={(name) => deletePlace.mutate(name)}

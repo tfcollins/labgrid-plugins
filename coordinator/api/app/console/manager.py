@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from .session import ConsoleSession
 
@@ -17,7 +18,8 @@ class ConsoleManager:
         self._sessions: dict[tuple[str, str], ConsoleSession] = {}
         self._grace_tasks: dict[tuple[str, str], asyncio.Task] = {}
         self._lock = asyncio.Lock()
-        self.on_grace_expired: Callable[[str, str], Awaitable[None] | None] | None = None
+        # Called with (place, resource, hold); hold is whatever arm_grace was given.
+        self.on_grace_expired: Callable[[str, str, Any], Awaitable[None] | None] | None = None
         self.on_session_dropped: (
             Callable[[str, str, ConsoleSession], Awaitable[None] | None] | None
         ) = None
@@ -62,12 +64,14 @@ class ConsoleManager:
                 except Exception as e:
                     logger.warning("on_session_dropped failed: %s", e)
 
-    def arm_grace(self, place: str, resource: str) -> None:
+    def arm_grace(self, place: str, resource: str, hold: Any = None) -> None:
+        """Start the grace timer. *hold* identifies the place hold the console
+        was opened under and is handed back to ``on_grace_expired``."""
         key = (place, resource)
         existing = self._grace_tasks.pop(key, None)
         if existing is not None and not existing.done():
             existing.cancel()
-        self._grace_tasks[key] = asyncio.create_task(self._grace_runner(place, resource))
+        self._grace_tasks[key] = asyncio.create_task(self._grace_runner(place, resource, hold))
 
     def cancel_grace(self, place: str, resource: str) -> None:
         key = (place, resource)
@@ -75,7 +79,7 @@ class ConsoleManager:
         if t is not None and not t.done():
             t.cancel()
 
-    async def _grace_runner(self, place: str, resource: str) -> None:
+    async def _grace_runner(self, place: str, resource: str, hold: Any = None) -> None:
         try:
             await asyncio.sleep(self.grace_seconds)
         except asyncio.CancelledError:
@@ -99,7 +103,7 @@ class ConsoleManager:
         cb = self.on_grace_expired
         if cb is not None:
             try:
-                r = cb(place, resource)
+                r = cb(place, resource, hold)
                 if asyncio.iscoroutine(r):
                     await r
             except Exception as e:

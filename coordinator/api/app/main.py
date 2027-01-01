@@ -151,17 +151,16 @@ async def lifespan(app: FastAPI):
     app.state.coordinator = client
     await client.start()
 
-    async def _on_grace_expired(place: str, _resource: str) -> None:
+    from .places.release import is_api_identity, release_graced_hold
+
+    async def _on_grace_expired(place: str, _resource: str, hold=None) -> None:
+        """A dashboard user's console went away: give up the place they held."""
         try:
-            await place_acq_store.force_release(place)
-            try:
-                # We (this gRPC connection) hold the labgrid lock — no
-                # fromuser needed; identity is validated by session.
-                await client.release_place(place)
-            except Exception as e:
-                logger.warning("labgrid release on grace expired failed: %s", e)
+            await release_graced_hold(
+                client, place_acq_store, place, api_name=settings.api_name, hold=hold
+            )
         except Exception as e:
-            logger.warning("on_grace_expired handler failed: %s", e)
+            logger.warning("release on grace expired failed for %s: %s", place, e)
 
     cmgr.on_session_dropped = make_on_session_dropped(rec_store)
     cmgr.on_grace_expired = _on_grace_expired
@@ -170,8 +169,6 @@ async def lifespan(app: FastAPI):
     # this API (matches "<hostname>/<api_name>" or just "<api_name>") but
     # has no corresponding row in our DB is stale (orphaned by a previous
     # container restart) — force release on labgrid.
-    from .places.release import is_api_identity
-
     def _is_our_acquisition(acquired: str | None) -> bool:
         return is_api_identity(acquired, settings.api_name)
 
@@ -201,7 +198,7 @@ async def lifespan(app: FastAPI):
     from .places.hold_enforcer import PlaceHoldEnforcer
 
     place_hold_enforcer = PlaceHoldEnforcer(
-        client, place_hold_limits, place_acq_store, api_name=settings.api_name, recorder=recorder
+        client, place_hold_limits, place_acq_store, recorder=recorder
     )
     place_hold_enforcer.start()
     app.state.place_hold_enforcer = place_hold_enforcer

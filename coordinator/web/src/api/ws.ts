@@ -1,6 +1,7 @@
 import { useEffect, useRef, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Place, Resource } from "./client";
+import { mergeInitialPlaces, mergePlaceUpdate } from "../lib/wsPlaces";
 
 interface WsMessage {
   type:
@@ -24,35 +25,38 @@ export function useWebSocket() {
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
+    // Websocket payloads do not say which dashboard user owns a hold; the REST
+    // list does. Refetch it when a hold appears or changes.
+    const refetchOwners = () => queryClient.invalidateQueries({ queryKey: ["places"] });
+
     ws.onmessage = (event) => {
       const msg: WsMessage = JSON.parse(event.data);
 
       switch (msg.type) {
-        case "initial_state":
+        case "initial_state": {
           // Full state replace
-          queryClient.setQueryData(
-            ["places"],
-            (msg.data as { places: Place[] }).places
+          const merged = mergeInitialPlaces(
+            queryClient.getQueryData<Place[]>(["places"]),
+            (msg.data as { places: Place[] }).places,
           );
+          queryClient.setQueryData(["places"], merged.places);
+          if (merged.ownerUnknown) refetchOwners();
           queryClient.setQueryData(
             ["resources"],
             (msg.data as { resources: Resource[] }).resources
           );
           break;
+        }
 
-        case "place_update":
-          queryClient.setQueryData(["places"], (old: Place[] | undefined) => {
-            const place = msg.data as unknown as Place;
-            if (!old) return [place];
-            const idx = old.findIndex((p) => p.name === place.name);
-            if (idx >= 0) {
-              const next = [...old];
-              next[idx] = place;
-              return next;
-            }
-            return [...old, place];
-          });
+        case "place_update": {
+          const merged = mergePlaceUpdate(
+            queryClient.getQueryData<Place[]>(["places"]),
+            msg.data as unknown as Place,
+          );
+          queryClient.setQueryData(["places"], merged.places);
+          if (merged.ownerUnknown) refetchOwners();
           break;
+        }
 
         case "place_delete": {
           const name = (msg.data as { name: string }).name;

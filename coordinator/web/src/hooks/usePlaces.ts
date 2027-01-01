@@ -1,5 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { api } from "../api/client";
+import { api, type ReleaseOptions } from "../api/client";
 
 export function usePlaces() {
   return useQuery({
@@ -43,8 +43,14 @@ export function useAcquirePlace() {
 export function useReleasePlace() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (arg: string | { name: string; force?: boolean }) =>
-      typeof arg === "string" ? api.releasePlace(arg) : api.releasePlace(arg.name, arg.force),
+    mutationFn: (arg: string | ({ name: string } & ReleaseOptions)) =>
+      typeof arg === "string"
+        ? api.releasePlace(arg)
+        : api.releasePlace(arg.name, {
+            force: arg.force,
+            expectedHolder: arg.expectedHolder,
+            expectedAcquiredAt: arg.expectedAcquiredAt,
+          }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["places"] }),
   });
 }

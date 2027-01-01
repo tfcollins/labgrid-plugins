@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 
@@ -30,8 +31,23 @@ def _row(r) -> Acquisition:
 class PlaceAcquisitionStore:
     def __init__(self, db_path: str):
         self.db_path = db_path
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def lock(self, place_name: str) -> asyncio.Lock:
+        """Serialises acquire and release of one place within this API process.
+
+        Held from the first look at a place's ownership until labgrid has
+        answered or the wait for it has run out, so a release does not see (or
+        delete) the record of an acquire that is on its way to labgrid, and
+        the other way round.
+        """
+        return self._locks.setdefault(place_name, asyncio.Lock())
 
     async def acquire(self, place_name: str, user_id: int) -> Acquisition:
+        return (await self.claim(place_name, user_id))[0]
+
+    async def claim(self, place_name: str, user_id: int) -> tuple[Acquisition, bool]:
+        """Record *user_id* as the owner; the flag says whether this call created the record."""
         now = time.time()
         async with aiosqlite.connect(self.db_path) as conn:
             cur = await conn.execute(
@@ -60,7 +76,7 @@ class PlaceAcquisitionStore:
                 "FROM place_acquisitions WHERE place_name = ?",
                 (place_name,),
             )
-            return _row(await cur.fetchone())
+            return _row(await cur.fetchone()), row is None
 
     async def release(self, place_name: str, *, user_id: int) -> None:
         async with aiosqlite.connect(self.db_path) as conn:

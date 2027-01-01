@@ -27,6 +27,9 @@ def disable_secure_cookie():
     settings.session_cookie_secure = original
 
 
+API_HOLDER = f"test-host/{settings.api_name}"
+
+
 class MockCoordinatorClient:
     """In-memory mock of CoordinatorClient for unit testing routers."""
 
@@ -37,6 +40,8 @@ class MockCoordinatorClient:
         self._places: dict[str, PlaceModel] = {}
         self._resources: list[ResourceModel] = []
         self._reservations: list[ReservationModel] = []
+        self.release_calls: list[tuple[str, str | None]] = []
+        self.acquire_calls: list[str] = []
 
     @property
     def connected(self) -> bool:
@@ -88,14 +93,22 @@ class MockCoordinatorClient:
         self._places.pop(name, None)
 
     async def acquire_place(self, name: str):
+        # labgrid records the API's own session as "<hostname>/<client name>".
+        self.acquire_calls.append(name)
         if name in self._places:
-            self._places[name].acquired = "test-user"
+            if self._places[name].acquired:
+                raise RuntimeError(f"Place {name} is already acquired")
+            self._places[name].acquired = API_HOLDER
             self._places[name].acquired_at = time.time()
 
     async def release_place(self, name: str, fromuser: str | None = None):
-        if name in self._places:
-            self._places[name].acquired = None
-            self._places[name].acquired_at = None
+        """Like labgrid: no caller check, and a no-op when fromuser is not the holder."""
+        self.release_calls.append((name, fromuser))
+        place = self._places.get(name)
+        if place is None or (fromuser and place.acquired != fromuser):
+            return
+        place.acquired = None
+        place.acquired_at = None
 
     async def allow_place(self, name: str, user: str):
         pass

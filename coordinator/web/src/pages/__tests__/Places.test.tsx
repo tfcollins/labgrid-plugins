@@ -9,7 +9,10 @@ import Places from "../Places";
 
 const state = vi.hoisted(() => ({
   user: null as { username: string; role: string } | null,
+  /** Dashboard user who owns the hold on "p-held"; null = held from outside. */
+  heldBy: null as string | null,
   release: vi.fn(),
+  acquire: vi.fn(),
 }));
 
 vi.mock("../../api/ws", () => ({ useWebSocket: () => {} }));
@@ -20,12 +23,12 @@ vi.mock("../../hooks/usePlaces", () => ({
       { name: "p-free", tags: {}, matches: [], acquired: null, aliases: [], comment: "", acquired_resources: [] },
       {
         name: "p-held", tags: {}, matches: [], acquired: "travis", aliases: [], comment: "",
-        acquired_resources: [], acquired_username: null, acquired_at: 1_700_000_000 - 3 * 3600,
+        acquired_resources: [], acquired_username: state.heldBy, acquired_at: 1_700_000_000 - 3 * 3600,
       },
     ],
   }),
   useDeletePlace: () => ({ mutate: vi.fn() }),
-  useAcquirePlace: () => ({ mutateAsync: vi.fn() }),
+  useAcquirePlace: () => ({ mutateAsync: state.acquire }),
   useReleasePlace: () => ({ mutateAsync: state.release }),
 }));
 vi.mock("../../hooks/usePlaceTimeouts", () => ({
@@ -56,16 +59,34 @@ describe("Places", () => {
   beforeEach(() => {
     localStorage.clear();
     state.user = null;
+    state.heldBy = null;
     state.release.mockReset();
+    state.acquire.mockReset();
   });
   it("shows how long a place has been held and when it is released", () => {
     render(wrap(<Places />));
     expect(screen.getByText("held 3h · auto-release in 5h")).toBeInTheDocument();
     expect(screen.getByText("Default hold limit: 8h")).toBeInTheDocument();
   });
-  it("offers a plain release to a user", () => {
+  it("offers no release to a user who does not hold the place", () => {
     state.user = { username: "alice", role: "user" };
     render(wrap(<Places />));
+    expect(screen.queryByRole("button", { name: "Release" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Force release" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Acquire" })).toBeInTheDocument();
+  });
+  it("offers a plain release to the dashboard user who holds the place", () => {
+    state.user = { username: "alice", role: "user" };
+    state.heldBy = "alice";
+    render(wrap(<Places />));
+    fireEvent.click(screen.getByRole("button", { name: "Release" }));
+    expect(state.release).toHaveBeenCalledWith("p-held");
+  });
+  it("offers an admin a plain release of their own place, not a forced one", () => {
+    state.user = { username: "rooty", role: "admin" };
+    state.heldBy = "rooty";
+    render(wrap(<Places />));
+    expect(screen.queryByRole("button", { name: "Force release" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Release" }));
     expect(state.release).toHaveBeenCalledWith("p-held");
   });
@@ -78,9 +99,26 @@ describe("Places", () => {
     expect(state.release).not.toHaveBeenCalled();
     fireEvent.click(button);
     await waitFor(() =>
-      expect(state.release).toHaveBeenCalledWith({ name: "p-held", force: true }),
+      expect(state.release).toHaveBeenCalledWith({
+        name: "p-held",
+        force: true,
+        expectedHolder: "travis",
+        expectedAcquiredAt: 1_700_000_000 - 3 * 3600,
+      }),
     );
     confirm.mockRestore();
+  });
+  it("sends one acquire for a double click", async () => {
+    state.user = { username: "alice", role: "user" };
+    let finish!: () => void;
+    state.acquire.mockImplementation(() => new Promise<void>((resolve) => (finish = resolve)));
+    render(wrap(<Places />));
+    const button = screen.getByRole("button", { name: "Acquire" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(state.acquire).toHaveBeenCalledTimes(1);
+    finish();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Acquire" })).not.toBeDisabled());
   });
   it("renders status pills with the expected labels", () => {
     render(wrap(<Places />));

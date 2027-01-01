@@ -56,7 +56,7 @@ def test_acquire_and_release_place(authed_lifespan_client):
     assert resp.status_code == 200
 
     resp = c.get("/api/places/vcu118-lab1")
-    assert resp.json()["acquired"] == "test-user"
+    assert resp.json()["acquired"] == "test-host/web-dashboard"
 
     resp = c.post("/api/places/vcu118-lab1/release")
     assert resp.status_code == 200

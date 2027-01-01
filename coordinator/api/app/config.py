@@ -1,4 +1,4 @@
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -49,6 +49,15 @@ class Settings(BaseSettings):
     recovery_release_cache_dir: str = "/data/kuiper-releases"
 
     model_config = {"env_prefix": "LG_"}
+
+    @field_validator("place_max_hold_seconds")
+    @classmethod
+    def _check_place_max_hold_seconds(cls, value: int) -> int:
+        # Same bounds as a limit set through the API: a typo such as 8 (meaning
+        # hours) would otherwise release every place after eight seconds.
+        from .places.hold_limits import validate_hold_seconds
+
+        return validate_hold_seconds(value)
 
 
 settings = Settings()

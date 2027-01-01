@@ -16,24 +16,43 @@ NOW = 100_000.0
 
 
 class FakeClient:
+    """Coordinator stand-in with labgrid's release semantics.
+
+    ``get_places`` hands out copies, like the real client, so a test can change
+    a place after the enforcer took its snapshot.
+    """
+
     def __init__(self, places: list[PlaceModel], connected: bool = True):
         self._places = {p.name: p for p in places}
         self.connected = connected
         self.released: list[tuple[str, str | None]] = []
         self.fail = False
+        self.hang = False
+        self.after_snapshot = None
 
     def get_places(self):
-        return list(self._places.values())
+        snapshot = [p.model_copy() for p in self._places.values()]
+        if self.after_snapshot is not None:
+            self.after_snapshot(self._places)
+        return snapshot
 
     def get_place(self, name):
-        return self._places.get(name)
+        place = self._places.get(name)
+        return place.model_copy() if place else None
 
     async def release_place(self, name, fromuser=None):
+        if self.hang:
+            import asyncio
+
+            await asyncio.sleep(3600)
         if self.fail:
             raise RuntimeError("coordinator said no")
         self.released.append((name, fromuser))
-        self._places[name].acquired = None
-        self._places[name].acquired_at = None
+        place = self._places[name]
+        if fromuser and place.acquired != fromuser:
+            return
+        place.acquired = None
+        place.acquired_at = None
 
 
 class FakeRecorder:
@@ -59,9 +78,7 @@ async def env(tmp_path):
     def make(places, **kw):
         client = FakeClient(places, **kw)
         recorder = FakeRecorder()
-        enforcer = PlaceHoldEnforcer(
-            client, limits, acq, api_name=API_NAME, recorder=recorder, check_interval=0.01
-        )
+        enforcer = PlaceHoldEnforcer(client, limits, acq, recorder=recorder, check_interval=0.01)
         return enforcer, client, recorder
 
     yield make, limits, acq
@@ -109,16 +126,83 @@ async def test_default_zero_disables(env):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_hold_released_without_fromuser_and_row_cleared(env):
+async def test_dashboard_hold_is_released_by_name_and_its_record_cleared(env):
     make, _limits, acq = env
     from app.auth.store import AuthStore
 
     user = await AuthStore(acq.db_path).create_user(username="alice", password="pw", role="user")
     await acq.acquire("dash", user.id)
-    enforcer, client, _ = make([_held("dash", f"apihost/{API_NAME}", 9)])
+    holder = f"apihost/{API_NAME}"
+    enforcer, client, _ = make([_held("dash", holder, 9)])
     assert await enforcer.check_once(now=NOW) == ["dash"]
-    assert client.released == [("dash", None)]
+    assert client.released == [("dash", holder)]
     assert await acq.get("dash") is None
+
+
+@pytest.mark.asyncio
+async def test_place_that_changed_hands_after_the_snapshot_is_left_alone(env):
+    """The old holder let go and someone else acquired before the release went out."""
+    make, _limits, _acq = env
+    enforcer, client, recorder = make([_held("p", "ci-host/old-job", 9)])
+
+    def new_holder(places):
+        places["p"].acquired = "ci-host/new-job"
+        places["p"].acquired_at = NOW - 5
+
+    client.after_snapshot = new_holder
+    assert await enforcer.check_once(now=NOW) == []
+    assert client.released == []
+    assert client.get_place("p").acquired == "ci-host/new-job"
+    assert recorder.events == []
+
+
+@pytest.mark.asyncio
+async def test_same_holder_reacquiring_after_the_snapshot_keeps_the_new_hold(env):
+    """A dashboard user renewed at the deadline: release then acquire again."""
+    make, _limits, acq = env
+    from app.auth.store import AuthStore
+
+    holder = f"apihost/{API_NAME}"
+    user = await AuthStore(acq.db_path).create_user(username="alice", password="pw", role="user")
+    enforcer, client, recorder = make([_held("dash", holder, 9)])
+
+    def renew(places):
+        places["dash"].acquired_at = NOW - 2
+
+    client.after_snapshot = renew
+    await acq.acquire("dash", user.id)
+    assert await enforcer.check_once(now=NOW) == []
+    assert client.released == []
+    assert client.get_place("dash").acquired == holder
+    assert await acq.get("dash") is not None
+    assert recorder.events == []
+
+
+@pytest.mark.asyncio
+async def test_place_freed_after_the_snapshot_is_not_reported_as_auto_released(env):
+    make, _limits, _acq = env
+    enforcer, client, recorder = make([_held("p", "a/b", 9)])
+
+    def freed(places):
+        places["p"].acquired = None
+        places["p"].acquired_at = None
+
+    client.after_snapshot = freed
+    assert await enforcer.check_once(now=NOW) == []
+    assert client.released == []
+    assert recorder.events == []
+
+
+@pytest.mark.asyncio
+async def test_release_that_never_answers_does_not_stall_the_pass(env, monkeypatch):
+    from app.places import release
+
+    monkeypatch.setattr(release, "RELEASE_TIMEOUT", 0.05)
+    make, _limits, _acq = env
+    enforcer, client, recorder = make([_held("p", "a/b", 9)])
+    client.hang = True
+    assert await enforcer.check_once(now=NOW) == []
+    assert recorder.events == []
 
 
 @pytest.mark.asyncio
