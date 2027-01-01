@@ -74,6 +74,10 @@ def console_app(tmp_path, echo_server, mock_client_with_data):
     pacq = PlaceAcquisitionStore(db)
     rec_store = RecordingStore(db)
     cmgr = ConsoleManager(grace_seconds=0.2)
+    from app.routers import console as console_router
+
+    _orig_interval = console_router.HOLD_CHECK_INTERVAL
+    console_router.HOLD_CHECK_INTERVAL = 0.05
     cmgr.on_session_dropped = make_on_session_dropped(rec_store)
 
     # Point recordings_dir at a writable tmp location
@@ -121,9 +125,20 @@ def console_app(tmp_path, echo_server, mock_client_with_data):
         yield c
     app.router.lifespan_context = original
     _cfg.recordings_dir = _orig_recordings_dir
+    console_router.HOLD_CHECK_INTERVAL = _orig_interval
     loop.run_until_complete(cmgr.shutdown())
     loop.run_until_complete(rec.stop())
     loop.close()
+
+
+def _dashboard_holds_the_place(c, place="vcu118-lab1"):
+    """The dashboard's own labgrid session has the lock, as after a real acquire."""
+    import time
+
+    from tests.conftest import API_HOLDER
+
+    c.app.state.coordinator._places[place].acquired = API_HOLDER
+    c.app.state.coordinator._places[place].acquired_at = time.time()
 
 
 def test_ws_unauthenticated_rejected(console_app):
@@ -149,6 +164,7 @@ def test_ws_owner_can_connect_and_echo(console_app):
 
     alice = c.loop.run_until_complete(_AS(c.acq_store.db_path).get_user_by_username("alice"))
     c.loop.run_until_complete(c.acq_store.acquire("vcu118-lab1", alice.id))
+    _dashboard_holds_the_place(c)
 
     with c.websocket_connect("/api/places/vcu118-lab1/resources/NetworkSerialPort/console") as ws:
         ws.send_bytes(b"hello")
@@ -166,6 +182,7 @@ def test_owner_session_creates_and_finalizes_recording(console_app):
 
     alice = c.loop.run_until_complete(_AS(c.acq_store.db_path).get_user_by_username("alice"))
     c.loop.run_until_complete(c.acq_store.acquire("vcu118-lab1", alice.id))
+    _dashboard_holds_the_place(c)
 
     with c.websocket_connect("/api/places/vcu118-lab1/resources/NetworkSerialPort/console") as ws:
         ws.send_bytes(b"hi")
@@ -187,3 +204,234 @@ def test_owner_session_creates_and_finalizes_recording(console_app):
     assert rec.byte_count > 0
     assert rec.ended_at is not None
     assert rec.terminated_reason == "grace_timeout"
+
+
+# --- the console is bound to the hold it was opened under --------------------
+
+URL = "/api/places/vcu118-lab1/resources/NetworkSerialPort/console"
+PLACE = "vcu118-lab1"
+
+
+def _user(c, username):
+    return c.loop.run_until_complete(AuthStore(c.acq_store.db_path).get_user_by_username(username))
+
+
+def _place(c):
+    return c.app.state.coordinator._places[PLACE]
+
+
+def _dashboard_hold(c, username):
+    """*username* holds the place through the dashboard: record plus labgrid lock."""
+    c.loop.run_until_complete(c.acq_store.acquire(PLACE, _user(c, username).id))
+    _dashboard_holds_the_place(c, PLACE)
+
+
+def _end_hold(c, new_holder=None):
+    """The dashboard's hold ends; optionally someone outside acquires the place."""
+    import time
+
+    c.loop.run_until_complete(c.acq_store.force_release(PLACE))
+    _place(c).acquired = new_holder
+    _place(c).acquired_at = time.time() if new_holder else None
+
+
+def _wait_until(condition, seconds=3.0):
+    import time
+
+    deadline = time.time() + seconds
+    while not condition() and time.time() < deadline:
+        time.sleep(0.02)
+    return condition()
+
+
+def _session_closed(c):
+    session = c.cmgr.get(PLACE, "NetworkSerialPort")
+    return session is None or session.is_closed
+
+
+def _echo(ws, payload):
+    import time
+
+    ws.send_bytes(payload)
+    time.sleep(0.1)
+    return ws.receive_bytes()
+
+
+@pytest.mark.parametrize("holder", ["ci-host/runner", None], ids=["held by CI", "free"])
+def test_leftover_record_does_not_open_the_console(console_app, holder):
+    """An ownership record whose hold has ended must not authorise anything."""
+    c = console_app
+    c.login("alice")
+    c.loop.run_until_complete(c.acq_store.acquire(PLACE, _user(c, "alice").id))
+    _place(c).acquired = holder
+
+    with pytest.raises(WebSocketDisconnect):
+        with c.websocket_connect(URL):
+            pass
+    assert c.cmgr.get(PLACE, "NetworkSerialPort") is None
+    assert c.loop.run_until_complete(c.rec_store.list()) == []
+
+
+def test_console_is_refused_while_the_place_cannot_be_checked(console_app):
+    """Reconnecting to the coordinator: not knowing is not a yes."""
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    c.app.state.coordinator._connected = False
+    with pytest.raises(WebSocketDisconnect):
+        with c.websocket_connect(URL):
+            pass
+
+
+def test_another_user_s_hold_does_not_open_the_console(console_app):
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    c.post("/api/auth/logout")
+    c.login("rooty", role="admin")
+    with pytest.raises(WebSocketDisconnect):
+        with c.websocket_connect(URL):
+            pass
+
+
+@pytest.mark.parametrize("new_holder", ["ci-host/runner", None], ids=["taken by CI", "released"])
+def test_open_console_is_closed_when_the_hold_ends(console_app, new_holder):
+    """Released, force-released or auto-released: the serial port goes with the hold."""
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    with c.websocket_connect(URL) as ws:
+        assert b"hello" in _echo(ws, b"hello")
+        _end_hold(c, new_holder=new_holder)
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_bytes()
+        assert closed.value.code == 4403
+    assert _session_closed(c)
+    # The recording ends with the hold, and says why.
+    (recording,) = c.loop.run_until_complete(c.rec_store.list())
+    assert _wait_until(
+        lambda: c.loop.run_until_complete(c.rec_store.get(recording.id)).ended_at is not None
+    )
+    assert (
+        c.loop.run_until_complete(c.rec_store.get(recording.id)).terminated_reason == "hold_ended"
+    )
+
+
+def test_open_console_is_closed_when_the_next_dashboard_user_holds_the_place(console_app):
+    """Every dashboard hold has the same labgrid holder; the record tells them apart."""
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    bob = c.loop.run_until_complete(
+        AuthStore(c.acq_store.db_path).create_user(username="bob", password="pw", role="user")
+    )
+    with c.websocket_connect(URL) as ws:
+        _echo(ws, b"hello")
+        c.loop.run_until_complete(c.acq_store.force_release(PLACE))
+        c.loop.run_until_complete(c.acq_store.acquire(PLACE, bob.id))
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_bytes()
+
+
+def test_open_console_survives_while_its_hold_lasts(console_app):
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    with c.websocket_connect(URL) as ws:
+        import time
+
+        time.sleep(0.4)  # several hold checks
+        assert b"still-here" in _echo(ws, b"still-here")
+        # Edits to the place (tags, comment) do not end the hold.
+        _place(c).comment = "edited"
+        time.sleep(0.2)
+        assert b"and-now" in _echo(ws, b"and-now")
+
+
+def test_open_console_rides_out_a_short_coordinator_reconnect(console_app, monkeypatch):
+    from app.routers import console as console_router
+
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    with c.websocket_connect(URL) as ws:
+        import time
+
+        c.app.state.coordinator._connected = False
+        time.sleep(0.3)
+        assert b"blip" in _echo(ws, b"blip")
+        c.app.state.coordinator._connected = True
+        time.sleep(0.2)
+        assert b"back" in _echo(ws, b"back")
+
+        # ...but not an outage without end.
+        monkeypatch.setattr(console_router, "HOLD_UNKNOWN_GRACE", 0.2)
+        c.app.state.coordinator._connected = False
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_bytes()
+
+
+def test_next_holder_gets_a_console_session_and_recording_of_their_own(console_app):
+    """bob is not attached to a session alice opened, nor recorded into her file."""
+    c = console_app
+    c.cmgr.grace_seconds = 30
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    with c.websocket_connect(URL) as ws:
+        _echo(ws, b"alice-was-here")
+
+    _end_hold(c)
+    c.post("/api/auth/logout")
+    c.login("bob")
+    _dashboard_hold(c, "bob")
+    with c.websocket_connect(URL) as ws:
+        assert b"bob-secret" in _echo(ws, b"bob-secret")
+
+    c.loop.run_until_complete(c.cmgr.shutdown())
+    alice, bob = _user(c, "alice"), _user(c, "bob")
+    recordings = c.loop.run_until_complete(c.rec_store.list())
+    by_user = {r.user_id: open(r.file_path, "rb").read() for r in recordings}
+    assert set(by_user) == {alice.id, bob.id}
+    assert b"bob-secret" not in by_user[alice.id]
+    assert b"bob-secret" in by_user[bob.id]
+
+
+def test_next_holder_connecting_at_once_replaces_the_old_session(console_app, monkeypatch):
+    """bob connects before alice's console has noticed that her hold is over."""
+    import time
+
+    from app.routers import console as console_router
+
+    monkeypatch.setattr(console_router, "HOLD_CHECK_INTERVAL", 30)
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    with c.websocket_connect(URL) as alice_ws:
+        _echo(alice_ws, b"alice-was-here")
+        alice_session = c.cmgr.get(PLACE, "NetworkSerialPort")
+
+        _end_hold(c)
+        c.post("/api/auth/logout")
+        c.login("bob")
+        _dashboard_hold(c, "bob")
+        with c.websocket_connect(URL) as bob_ws:
+            # alice is cut off, not left sharing the port with bob.
+            with pytest.raises(WebSocketDisconnect):
+                alice_ws.receive_bytes()
+            assert alice_session.is_closed
+            bob_session = c.cmgr.get(PLACE, "NetworkSerialPort")
+            assert bob_session is not alice_session
+            assert b"bob-secret" in _echo(bob_ws, b"bob-secret")
+
+            # alice's handler has finished; its cleanup and its grace timer
+            # (0.2 s in this fixture) leave bob's session alone.
+            time.sleep(0.6)
+            assert c.cmgr.get(PLACE, "NetworkSerialPort") is bob_session
+            assert b"still-bob" in _echo(bob_ws, b"still-bob")
+
+    c.loop.run_until_complete(c.cmgr.shutdown())
+    alice, bob = _user(c, "alice"), _user(c, "bob")
+    recordings = c.loop.run_until_complete(c.rec_store.list())
+    by_user = {r.user_id: open(r.file_path, "rb").read() for r in recordings}
+    assert set(by_user) == {alice.id, bob.id}
+    assert b"bob-secret" not in by_user[alice.id]
