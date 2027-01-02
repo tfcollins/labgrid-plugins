@@ -221,3 +221,46 @@ Not changed, on purpose:
   existing startup reconcile. Two API instances on one coordinator are not supported by
   the dashboard in general.
 - The proposals list shows the newest 200 per filter; the tab count is exact.
+
+## PR B as built: the `netbox-reports` task
+
+- `NetBoxClient.list_boards()` / `list_proposals(status)`: read-only, every page, reduced to
+  the fields the model needs plus a link to the NetBox page (`public_url`). `None` when the
+  DUT plugin is not installed (404); any other failure raises, so the tool answers with an
+  error instead of "nothing found". Answers are cached for the client's TTL.
+- Tools `netbox_boards` (adds `has_place` per board and `places_without_a_board`) and
+  `netbox_proposals` (default status `open`).
+- Task `netbox-reports`, 06:30 UTC, `requires_netbox`: without NetBox the run succeeds at
+  once with a summary saying so and the model is not called. It has no actions and no
+  `propose_fix` tool.
+- Also in this PR, from the third review of PR A (approved with nits): a cancel before a
+  run's first step closes the run and keeps the worker (also on Python 3.10, where the
+  worker could die); the records written after an approved change are protected from a
+  cancelled request; a release labgrid does not answer is reported as "may or may not
+  still go through".
+
+### After the review of PR B (head 0f25f8c, approved with nits)
+
+- `applied_at` in the plugin is the last apply that **succeeded**; `pending` and `failed`
+  leave it alone. The "pending for more than a day means the host agent stopped" rule was
+  wrong in both directions and is gone. The field is passed on as
+  `last_successful_apply` and the task is told what it is.
+- The NetBox tools answer in pages of 25 with `total` / `next_offset`; `counts` and
+  `places_without_a_board` come before the rows and cover every board; boards whose apply
+  failed or is pending are sorted first. Long `found` / `netbox` values are shortened.
+- NetBox failures reach the model as the client's short description, without the request
+  URL. A 404 after the first page and a list longer than `MAX_ROWS` are errors, not a
+  missing plugin or a short list.
+- `netbox_boards` refuses to compare while the coordinator is disconnected.
+- A task without `propose_fix` gets a prompt that says it can only report.
+- A database error while closing a cancelled run no longer stops the worker.
+
+### After the re-review of PR B (head 7f7389c, request changes)
+
+A page of 25 rows could still exceed the 12,000-character cap with ordinary proposal rows,
+and the model would then skip the cut rows by following `next_offset`. Pages are now
+filled by size (`_paged`): as many whole rows as fit, at least one, with `next_offset`
+counting the rows really returned. Each text field of a row is limited to 240 characters,
+`found` / `netbox` are shortened structurally (no JSON inside a JSON string), and the list
+of places without a board is limited to about 2,500 characters with its total alongside.
+An offset sent as text or as a whole float is accepted.

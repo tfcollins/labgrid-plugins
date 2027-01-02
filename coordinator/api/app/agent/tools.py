@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ..netbox import describe_failure
 from .context import AgentContext, match_pattern, matched_resources
 
 logger = logging.getLogger(__name__)
@@ -331,6 +332,203 @@ async def _netbox_place_info(ctx: AgentContext, args: dict):
     return (await ctx.netbox.get_place_info(place)).model_dump()
 
 
+NETBOX_PROPOSAL_STATUSES = ("open", "applied", "dismissed", "stale", "obsolete")
+# Most rows of one NetBox answer. A page is also filled by size, so that an
+# answer is never cut by MAX_TOOL_OUTPUT: a cut row would be skipped for good.
+NETBOX_PAGE = 25
+_PAGE_MARGIN = 300  # characters kept free under the cap
+_FIELD_MAX = 240  # longest text field of one row, as shown
+_PLACE_LIST_CHARS = 2500
+_OFFSET = {"type": "integer", "description": "First row to return (default 0); see next_offset"}
+# Boards an admin has to look at come first, so they are on the first page.
+_APPLY_ORDER = {"failed": 0, "pending": 1}
+
+
+def _no_netbox(ctx: AgentContext) -> bool:
+    return ctx.netbox is None or not ctx.netbox.is_configured
+
+
+def _offset(args: dict) -> int:
+    offset = args.get("offset") or 0
+    if isinstance(offset, str) and offset.strip().isdigit():
+        offset = int(offset)  # models send numbers as text now and then
+    if isinstance(offset, float) and offset.is_integer():
+        offset = int(offset)
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise ValueError("'offset' must be a whole number, 0 or more")
+    return offset
+
+
+def _dumps(value) -> str:
+    return json.dumps(value, default=str, separators=(",", ":"))
+
+
+def _clip_text(text: str, limit: int = _FIELD_MAX) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _clip(value, depth: int = 0):
+    """The same shape with long texts cut and long collections counted."""
+    if isinstance(value, str):
+        return _clip_text(value, 120)
+    if depth >= 3:
+        return "…" if isinstance(value, (dict, list)) else value
+    if isinstance(value, dict):
+        kept = {k: _clip(v, depth + 1) for k, v in list(value.items())[:8]}
+        if len(value) > 8:
+            kept["(more)"] = f"{len(value) - 8} more keys"
+        return kept
+    if isinstance(value, list):
+        return [_clip(v, depth + 1) for v in value[:8]] + (
+            [f"({len(value) - 8} more)"] if len(value) > 8 else []
+        )
+    return value
+
+
+def _short(value, limit: int = 400):
+    """A NetBox JSON value without secrets, as it is or cut down when it is long."""
+    value = _redact(value)
+    if len(json.dumps(value, default=str, ensure_ascii=False)) <= limit:
+        return value
+    clipped = _clip(value)
+    text = json.dumps(clipped, default=str, ensure_ascii=False, separators=(",", ":"))
+    return clipped if len(text) <= 2 * limit else text[:limit] + "… (shortened)"
+
+
+def _row(row: dict) -> dict:
+    return {k: _clip_text(v) if isinstance(v, str) else v for k, v in row.items()}
+
+
+def _paged(head: dict, tail: dict, key: str, rows: list, offset: int) -> dict:
+    """An answer with as many *rows* from *offset* as fit whole under the output cap.
+
+    At least one row and at most NETBOX_PAGE. next_offset counts the rows
+    really returned, so reading on from it misses nothing.
+    """
+    budget = MAX_TOOL_OUTPUT - _PAGE_MARGIN - len(_dumps({**head, **tail}))
+    page: list = []
+    for row in rows[offset : offset + NETBOX_PAGE]:
+        size = len(_dumps(row)) + 1
+        if page and size > budget:
+            break
+        page.append(row)
+        budget -= size
+    end = offset + len(page)
+    return {
+        **head,
+        "total": len(rows),
+        "offset": offset,
+        "returned": len(page),
+        "next_offset": end if end < len(rows) else None,
+        **tail,
+        key: page,
+    }
+
+
+async def _netbox_rows(ctx: AgentContext, read) -> list | dict:
+    """The rows of one NetBox list, or the answer that says why there are none."""
+    if _no_netbox(ctx):
+        return {"configured": False}
+    try:
+        rows = await read()
+    except Exception as e:
+        logger.warning(
+            "agent could not read NetBox: %s (%s)", describe_failure(e), type(e).__name__
+        )
+        # httpx names the request URL in its messages; this does not.
+        return {"configured": True, "error": describe_failure(e)}
+    if rows is None:
+        return {"configured": True, "plugin_installed": False}
+    return rows
+
+
+@_tool(
+    "netbox_boards",
+    "Every board NetBox's DUT plugin knows, as the host agents (adi-lg agent) keep it: "
+    "lifecycle state, whether it is managed from NetBox, and the status and message of the "
+    "last apply on its exporter host. Adds whether a labgrid place of that name exists, and "
+    "the places NetBox has no board for. Boards whose apply failed or is pending come "
+    "first. One call returns as many boards as fit: while next_offset is not null, call "
+    "again with it. Each board has a link to its NetBox page.",
+    _obj({"offset": _OFFSET}),
+)
+async def _netbox_boards(ctx: AgentContext, args: dict):
+    offset = _offset(args)
+    boards = await _netbox_rows(ctx, ctx.netbox.list_boards if ctx.netbox else None)
+    if isinstance(boards, dict):
+        return boards
+    if not ctx.client.connected:
+        # With an empty place list every board would look like it has no place.
+        raise RuntimeError("the coordinator is not connected; boards cannot be compared")
+    places = {p.name for p in ctx.client.get_places()}
+    boards = sorted(
+        boards, key=lambda b: (_APPLY_ORDER.get(b.get("apply_status"), 2), b.get("name") or "")
+    )
+    counts: dict[str, int] = {}
+    for b in boards:
+        counts[b.get("apply_status")] = counts.get(b.get("apply_status"), 0) + 1
+    without = sorted(places - {b["name"] for b in boards})
+    shown, used = [], 0
+    for name in without:
+        used += min(len(name), 80) + 3
+        if shown and used > _PLACE_LIST_CHARS:
+            break
+        shown.append(_clip_text(name, 80))
+    return _paged(
+        {"configured": True, "plugin_installed": True},
+        {
+            "counts": counts,
+            # All of them when the numbers agree; list_places has the rest otherwise.
+            "places_without_a_board_total": len(without),
+            "places_without_a_board": shown,
+        },
+        "boards",
+        [_row({**b, "has_place": b["name"] in places}) for b in boards],
+        offset,
+    )
+
+
+@_tool(
+    "netbox_proposals",
+    "Changes the host agents proposed to NetBox after comparing a host with NetBox: board, "
+    "host, kind, summary, what was found and what NetBox says, whether NetBox can apply it. "
+    "They are approved or dismissed in NetBox, not here; each has a link. One call returns "
+    "as many as fit: while next_offset is not null, call again with it.",
+    _obj(
+        {
+            "status": {
+                "type": "string",
+                "enum": list(NETBOX_PROPOSAL_STATUSES),
+                "description": "Default: open",
+            },
+            "offset": _OFFSET,
+        }
+    ),
+)
+async def _netbox_proposals(ctx: AgentContext, args: dict):
+    status = args.get("status") or "open"
+    if status not in NETBOX_PROPOSAL_STATUSES:
+        raise ValueError(f"'status' must be one of {', '.join(NETBOX_PROPOSAL_STATUSES)}")
+    offset = _offset(args)
+
+    async def read():
+        return await ctx.netbox.list_proposals(status)
+
+    proposals = await _netbox_rows(ctx, read)
+    if isinstance(proposals, dict):
+        return proposals
+    return _paged(
+        {"configured": True, "plugin_installed": True, "status": status},
+        {},
+        "proposals",
+        [
+            _row({**p, **{k: _short(p[k]) for k in ("found", "netbox") if k in p}})
+            for p in proposals
+        ],
+        offset,
+    )
+
+
 # Handled by the runner; declared here so they are offered like any other tool.
 REPORT_TOOLS: dict[str, dict] = {
     "report_finding": {
@@ -384,7 +582,7 @@ def tool_specs(names: list[str] | tuple[str, ...]) -> list[dict]:
 
 def render(result: Any) -> str:
     """A tool answer as compact JSON, cut to the output cap."""
-    text = json.dumps(result, default=str, separators=(",", ":"))
+    text = _dumps(result)
     if len(text) > MAX_TOOL_OUTPUT:
         text = (
             text[:MAX_TOOL_OUTPUT]

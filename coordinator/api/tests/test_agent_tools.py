@@ -308,3 +308,256 @@ def test_no_tool_can_change_the_lab():
     mutating = ("delete", "release", "acquire", "set_", "cancel", "add_", "prune", "remove")
     for name in TOOLS:
         assert not name.startswith(mutating), name
+
+
+# --- NetBox reports ---
+
+
+class FakeNetBox:
+    is_configured = True
+
+    def __init__(self, boards=None, proposals=None):
+        self.boards, self.proposals, self.asked = boards, proposals, []
+
+    async def list_boards(self):
+        if isinstance(self.boards, Exception):
+            raise self.boards
+        return self.boards
+
+    async def list_proposals(self, status):
+        self.asked.append(status)
+        return self.proposals
+
+
+def _nb_board(name, **kw):
+    return {
+        "name": name,
+        "state": "active",
+        "managed": True,
+        "apply_status": "in_sync",
+        "apply_message": None,
+        "link": f"https://netbox.example/plugins/dut/boards/{name}/",
+        **kw,
+    }
+
+
+@pytest.mark.asyncio
+async def test_netbox_boards_adds_whether_each_board_has_a_place(ctx):
+    ctx.netbox = FakeNetBox(boards=[_nb_board("tron"), _nb_board("ghost", apply_status="failed")])
+    answer = await _call(ctx, "netbox_boards")
+    assert answer["configured"] is True
+    by_name = {b["name"]: b for b in answer["boards"]}
+    assert by_name["tron"]["has_place"] is True
+    assert by_name["ghost"]["has_place"] is False
+    # "spare" is a place NetBox has no board for.
+    assert answer["places_without_a_board"] == ["spare"]
+
+
+@pytest.mark.asyncio
+async def test_netbox_boards_puts_the_short_facts_and_the_troubled_boards_first(ctx):
+    boards = [_nb_board(f"ok-{i:03d}", apply_message="x" * 150) for i in range(70)]
+    boards.append(_nb_board("zz-broken", apply_status="failed"))
+    boards.append(_nb_board("zz-waiting", apply_status="pending"))
+    ctx.netbox = FakeNetBox(boards=boards)
+    text = await call_tool(ctx, "netbox_boards", {})
+    answer = json.loads(text)  # a cut-off answer would not parse
+    assert answer["total"] == 72 and answer["returned"] == len(answer["boards"]) < 72
+    assert answer["counts"] == {"failed": 1, "pending": 1, "in_sync": 70}
+    assert answer["places_without_a_board"] == ["spare", "tron"]
+    assert [b["name"] for b in answer["boards"][:2]] == ["zz-broken", "zz-waiting"]
+    # The key order is part of the contract: what must not be lost comes before the rows.
+    assert list(answer).index("places_without_a_board") < list(answer).index("boards")
+
+    seen, offset = [], 0
+    while offset is not None:
+        page = await _call(ctx, "netbox_boards", {"offset": offset})
+        seen += [b["name"] for b in page["boards"]]
+        offset = page["next_offset"]
+    assert sorted(seen) == sorted(b["name"] for b in boards)
+
+
+@pytest.mark.asyncio
+async def test_netbox_boards_does_not_compare_with_places_it_cannot_see(ctx):
+    ctx.netbox = FakeNetBox(boards=[_nb_board("tron")])
+    ctx.client.connected = False
+    answer = await _call(ctx, "netbox_boards")
+    assert "not connected" in answer["error"] and "boards" not in answer
+
+
+@pytest.mark.asyncio
+async def test_netbox_proposals_default_to_the_open_ones(ctx):
+    ctx.netbox = FakeNetBox(proposals=[{"board": "tron", "status": "open"}])
+    answer = await _call(ctx, "netbox_proposals")
+    assert answer["proposals"] == [{"board": "tron", "status": "open"}]
+    assert ctx.netbox.asked == ["open"]
+    await _call(ctx, "netbox_proposals", {"status": "stale"})
+    assert ctx.netbox.asked == ["open", "stale"]
+    assert "error" in await _call(ctx, "netbox_proposals", {"status": "everything"})
+
+
+@pytest.mark.asyncio
+async def test_netbox_proposals_come_in_pages_with_long_values_shortened(ctx):
+    ctx.netbox = FakeNetBox(
+        proposals=[
+            {
+                "board": f"b{i}",
+                "summary": "s",
+                "found": {"blob": "y" * 5000, "password": "hunter2"},
+                "netbox": {"k": "v"},
+            }
+            for i in range(45)
+        ]
+    )
+    text = await call_tool(ctx, "netbox_proposals", {})
+    first = json.loads(text)
+    assert "hunter2" not in text
+    assert first["total"] == 45 and first["next_offset"] == first["returned"] < 45
+    assert len(json.dumps(first["proposals"][0]["found"])) < 900
+    assert first["proposals"][0]["netbox"] == {"k": "v"}
+    rest = await _call(ctx, "netbox_proposals", {"offset": first["next_offset"]})
+    assert rest["proposals"][0]["board"] == f"b{first['returned']}"
+
+
+@pytest.mark.asyncio
+async def test_netbox_tools_say_plainly_what_is_missing(ctx):
+    import httpx
+
+    assert await _call(ctx, "netbox_boards") == {"configured": False}
+    assert await _call(ctx, "netbox_proposals") == {"configured": False}
+    ctx.netbox = FakeNetBox(boards=None, proposals=None)
+    assert (await _call(ctx, "netbox_boards"))["plugin_installed"] is False
+    assert (await _call(ctx, "netbox_proposals"))["plugin_installed"] is False
+    request = httpx.Request("GET", "http://netbox.internal:8000/api/plugins/dut/boards/")
+    ctx.netbox = FakeNetBox(
+        boards=httpx.HTTPStatusError(
+            "Client error '403 Forbidden' for url 'http://netbox.internal:8000/api/x'",
+            request=request,
+            response=httpx.Response(403, request=request),
+        )
+    )
+    answer = await _call(ctx, "netbox_boards")
+    assert answer["error"] == "NetBox rejected the API token (HTTP 403)"
+
+
+# --- A NetBox answer is never cut: pages are filled by size ---
+
+
+def _real_board(i, message_len=200, name_len=64):
+    # Every field list_boards returns, at the plugin's field limits.
+    name = f"board-{i:04d}-".ljust(name_len, "n")
+    return {
+        "name": name,
+        "state": "active",
+        "managed": True,
+        "setup": "zcu102-ad9081-fmc-evaluation-setup",
+        "exporter_host": "exporter-host-".ljust(64, "h"),
+        "apply_status": "failed",
+        "apply_message": "m" * message_len,
+        "last_successful_apply": "2027-01-01T05:00:00.123456Z",
+        "link": f"https://netbox.example.internal.lan/plugins/dut/boards/{i}/",
+    }
+
+
+def _real_proposal(i, big=False):
+    return {
+        "board": f"zcu102-ad9081-{i:03d}" if not big else "b" * 200,
+        "host": "exporter-host-1" if not big else "h" * 200,
+        "kind": "adopt",
+        "summary": "Adopt the Kuiper boot files found on the host" if not big else "s" * 500,
+        "found": {
+            "kuiper_release": "2023_R2_P1",
+            "kuiper_bootbin": "zynqmp-zcu102-rev10-ad9081/m8_l4/BOOT.BIN",
+            "kuiper_devicetree": "zynqmp-zcu102-rev10-ad9081/m8_l4/system.dtb",
+            "kuiper_kernel": "zynqmp-common/Image",
+            "note": 'é "quoted" ' * (40 if big else 1),
+        },
+        "netbox": {"kuiper_release": "", "kuiper_bootbin": "", "kuiper_devicetree": ""},
+        "applicable": True,
+        "status": "open",
+        "created": "2027-01-01T04:00:00.123456Z",
+        "link": f"https://netbox.example.internal.lan/plugins/dut/proposals/{i}/",
+    }
+
+
+async def _every_page(ctx, tool, key, args=None):
+    """Walk the pages; every answer must be whole JSON under the cap."""
+    from app.agent.tools import MAX_TOOL_OUTPUT
+
+    rows, offset, calls = [], 0, 0
+    while offset is not None:
+        text = await call_tool(ctx, tool, {**(args or {}), "offset": offset})
+        assert len(text) <= MAX_TOOL_OUTPUT and "truncated" not in text
+        page = json.loads(text)
+        assert page["returned"] == len(page[key]) >= 1
+        rows += page[key]
+        offset, calls = page["next_offset"], calls + 1
+        assert calls < 200
+    return rows
+
+
+@pytest.mark.parametrize("big", [False, True])
+@pytest.mark.asyncio
+async def test_every_open_proposal_is_readable_however_long_the_rows_are(ctx, big):
+    proposals = [_real_proposal(i, big) for i in range(60)]
+    ctx.netbox = FakeNetBox(proposals=proposals)
+    rows = await _every_page(ctx, "netbox_proposals", "proposals")
+    assert [r["link"] for r in rows] == [p["link"] for p in proposals]
+    assert rows[0]["found"]["kuiper_release"] == "2023_R2_P1"
+
+
+@pytest.mark.asyncio
+async def test_every_board_is_readable_with_the_longest_messages_and_names(ctx):
+    boards = [_real_board(i) for i in range(60)]
+    ctx.netbox = FakeNetBox(boards=boards)
+    rows = await _every_page(ctx, "netbox_boards", "boards")
+    assert sorted(r["name"] for r in rows) == sorted(b["name"] for b in boards)
+
+
+@pytest.mark.asyncio
+async def test_many_places_without_a_board_do_not_crowd_out_the_boards(ctx):
+    from app.models import PlaceModel
+
+    for i in range(700):
+        name = f"place-{i:04d}-".ljust(64, "p")
+        ctx.client.places[name] = PlaceModel(name=name)
+    ctx.netbox = FakeNetBox(boards=[_real_board(i) for i in range(30)])
+    first = await _call(ctx, "netbox_boards")
+    assert first["places_without_a_board_total"] == 702
+    assert 1 <= len(first["places_without_a_board"]) < 702
+    assert first["returned"] >= 10
+    rows = await _every_page(ctx, "netbox_boards", "boards")
+    assert len(rows) == 30
+
+
+@pytest.mark.asyncio
+async def test_an_offset_sent_as_text_or_as_a_float_is_understood(ctx):
+    ctx.netbox = FakeNetBox(proposals=[_real_proposal(i) for i in range(5)])
+    for offset in ("2", 2.0, 2):
+        page = await _call(ctx, "netbox_proposals", {"offset": offset})
+        assert page["offset"] == 2 and page["returned"] == 3 and page["next_offset"] is None
+    past = await _call(ctx, "netbox_proposals", {"offset": 50})
+    assert past["returned"] == 0 and past["total"] == 5 and past["next_offset"] is None
+    for bad in (-1, 2.5, "two", True):
+        assert "offset" in (await _call(ctx, "netbox_proposals", {"offset": bad}))["error"]
+
+
+def test_a_shortened_value_is_not_json_inside_json():
+    from app.agent.tools import _short
+
+    value = {"note": 'é "quoted" ' * 200, "keep": "v", "password": "hunter2"}
+    short = _short(value)
+    text = json.dumps(short, ensure_ascii=False)
+    assert short["keep"] == "v" and short["password"] == "<redacted>"
+    assert len(text) < 500 and "\\\\" not in text
+    assert _short({"k": "v"}) == {"k": "v"}
+    huge = {f"key{i}": {f"n{j}": "x" * 500 for j in range(50)} for i in range(50)}
+    assert len(json.dumps(_short(huge))) < 900
+
+
+@pytest.mark.asyncio
+async def test_one_enormous_row_is_shortened_not_cut(ctx):
+    monster = {**_real_proposal(0), "summary": "s" * 20000, "board": "b" * 5000}
+    ctx.netbox = FakeNetBox(proposals=[monster, _real_proposal(1)])
+    rows = await _every_page(ctx, "netbox_proposals", "proposals")
+    assert len(rows) == 2 and rows[0]["summary"].startswith("sss")
+    assert len(rows[0]["summary"]) < 300 and rows[0]["link"] == monster["link"]

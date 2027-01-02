@@ -24,6 +24,7 @@ On this page:
 - `What the agent may change`_
 - `Runs and logs`_
 - `Boards managed from NetBox`_
+- `NetBox reports`_
 - `Settings`_
 - `REST API`_
 
@@ -70,6 +71,12 @@ Tasks
      - 06:20 UTC
      - Leftovers: expired log data, recovery uploads left on disk, records and holds that
        belong to nothing. The only task that applies low-risk fixes by itself.
+   * - NetBox reports
+     - 06:30 UTC
+     - What the :doc:`netbox-agent` on each exporter host reported to NetBox: boards whose
+       last apply failed or is still pending, changes waiting for a decision in NetBox,
+       boards and places that exist on one side only. It reports only; see
+       `NetBox reports`_.
 
 Each task has its own switch, its own schedule (a preset or a five-field cron expression, in
 UTC) and a **Run now** button. Runs are queued and executed one at a time. A task that is
@@ -102,6 +109,14 @@ The same fix is never listed twice: while one is waiting or ignored, a later run
 the same problem is told so and moves on. A fix is recognised by the change it would make,
 not by how the model words it: a tag fix by the tags that would actually change, a release
 by the hold itself. One run can propose at most 20 fixes.
+
+Two consequences of that rule:
+
+- A tag fix that sets two tags and a fix that sets one of them are different fixes. Ignoring
+  the first does not ignore the second.
+- The API re-reads when a place was acquired after it restarts or reconnects to the
+  coordinator. An ignored release of a hold that is still there can then be proposed once
+  more.
 
 What the agent may change
 -------------------------
@@ -168,6 +183,38 @@ refuses to change tags or matches of such a place, or to delete it, and the find
 make the change in NetBox. With NetBox configured (see :ref:`coordinator-netbox`) but not
 answering, these three actions are refused for every place, because the agent cannot tell
 whether a board is managed.
+
+NetBox reports
+--------------
+
+The agents on the exporter hosts compare each host with NetBox on their own schedule and post
+the result to NetBox. The **NetBox reports** task does not repeat those checks and does not
+log in to any host. It reads two lists from NetBox's DUT plugin, read-only:
+
+- the boards, with their state, whether they are managed, and the status and message of the
+  last apply on the exporter host;
+- the changes the host agents proposed and that nobody has decided yet.
+
+From those it reports, most urgent first: boards whose apply failed (with the host agent's
+own message), boards whose apply is pending and what it is waiting for, open proposals per
+board (marked when NetBox cannot apply one by itself), active boards without a labgrid place,
+and places NetBox has no board for. Every finding links to the board or proposal in NetBox,
+because that is where these are approved, dismissed or retried. This task can propose nothing
+on the Lab agent page.
+
+The task needs ``LG_NETBOX_URL`` and ``LG_NETBOX_TOKEN`` (see :ref:`coordinator-netbox`); the
+token needs view permission on the DUT plugin's boards and proposals. Without NetBox the run
+ends at once, saying so, and the model is not asked. NetBox answers are reused for a minute.
+
+The plugin's REST API does not say when a host agent last reported, so a host agent that has
+stopped altogether is not detected by this task. The time NetBox keeps per board is that of
+the last apply that succeeded; the task is told not to read more into it.
+
+The model reads both lists a page at a time, and a page never holds a cut-off row: long
+texts are shortened within the row instead. A run is limited to ``LG_AGENT_MAX_STEPS`` steps,
+so a fleet of several hundred boards needs a higher limit for this task to read all of them.
+With more than 2000 boards, or 2000 proposals in one status, the list is not read and the
+task reports that instead of a partial picture.
 
 Settings
 --------

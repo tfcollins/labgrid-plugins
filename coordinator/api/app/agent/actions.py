@@ -19,7 +19,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, StringConstraints, ValidationError
 
-from ..places.release import is_api_identity, release_hold_locked
+from ..places.release import ReleaseNotAnswered, is_api_identity, release_hold_locked
 from .context import AgentContext, match_pattern, matched_resources
 
 logger = logging.getLogger(__name__)
@@ -165,6 +165,13 @@ def _refuse_if_reserved(place) -> None:
         )
 
 
+def _release_unknown(place: str, e: Exception) -> ActionTimedOut:
+    return ActionTimedOut(
+        f"{e}; '{place}' is still held, but the release may or may not still go through, "
+        "check the lab"
+    )
+
+
 def _require_place(ctx: AgentContext, name: str):
     place = _live_place(ctx, name)
     if place is None:
@@ -303,7 +310,13 @@ async def _check_orphan_hold(ctx: AgentContext, args: PlaceArgs) -> None:
 async def _apply_orphan_hold(ctx: AgentContext, args: PlaceArgs) -> str:
     async with ctx.place_store.lock(args.place):
         holder = await _orphan_holder(ctx, args)
-        if not await release_hold_locked(ctx.client, ctx.place_store, args.place, holder=holder):
+        try:
+            released = await release_hold_locked(
+                ctx.client, ctx.place_store, args.place, holder=holder
+            )
+        except ReleaseNotAnswered as e:
+            raise _release_unknown(args.place, e) from e
+        if not released:
             raise ActionRefused(f"the hold on '{args.place}' ended before it was released")
     return f"released '{args.place}', which the dashboard held for nobody"
 
@@ -672,13 +685,16 @@ async def _apply_release(ctx: AgentContext, args: ReleaseArgs) -> str:
         # Read after the wait for the lock, connection included: what was true
         # before it says nothing about the hold now.
         place = _proposed_hold(ctx, args)
-        released = await release_hold_locked(
-            ctx.client,
-            ctx.place_store,
-            args.place,
-            holder=args.holder,
-            acquired_at=place.acquired_at,
-        )
+        try:
+            released = await release_hold_locked(
+                ctx.client,
+                ctx.place_store,
+                args.place,
+                holder=args.holder,
+                acquired_at=place.acquired_at,
+            )
+        except ReleaseNotAnswered as e:
+            raise _release_unknown(args.place, e) from e
     if not released:
         raise ActionRefused(f"the hold on '{args.place}' ended before it was released")
     return f"released '{args.place}' from {args.holder}"

@@ -254,6 +254,11 @@ function TaskCard({ task }: { task: AgentTask }) {
                 {task.housekeeping.join(", ")}
               </Text>
             )}
+            {task.actions.length === 0 && task.housekeeping.length === 0 && (
+              <Text fontSize="xs" color="text.secondary">
+                Nothing. This task only reports.
+              </Text>
+            )}
             {task.actions.map((a) => (
               <HStack key={a.name} spacing={2} align="start">
                 <Badge
