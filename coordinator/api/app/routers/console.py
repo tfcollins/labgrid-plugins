@@ -55,18 +55,32 @@ def _renamed(place, resource) -> str | None:
 
 
 def serial_port_of(coord, place_name: str, resource_name: str):
-    """The serial port *resource_name* that *place_name* has acquired, or None.
+    """The serial port *resource_name* that the current hold of *place_name* owns.
 
-    labgrid marks each resource with the place that acquired it, and a resource
-    is acquired by one place at a time. That mark is what ties a port to the
-    hold being checked: matching the name alone, or the place's match patterns
-    (which any user may edit, and which do not acquire anything), would hand
-    out the port of a board that someone else holds.
+    Two things in labgrid say so, and both are required:
+
+    - the place lists the resource among those it acquired with its current
+      hold. A new place starts with none, and gets them only by acquiring
+      resources that nobody else has.
+    - the resource is marked with that place's name.
+
+    The mark alone is not enough: it is a name, and it stays on a resource
+    whose place was deleted while held, so a new place of the same name would
+    inherit it. Matching the resource name alone, or the place's match patterns
+    (which any user may edit, and which acquire nothing), would hand out the
+    port of a board that someone else holds.
     """
     place = coord.get_place(place_name)
     if place is None:
         return None
-    mine = [r for r in coord.get_resources() if r.acquired == place_name and r.cls == SERIAL_CLS]
+    owned = {tuple(path) for path in place.acquired_resources}
+    mine = [
+        r
+        for r in coord.get_resources()
+        if r.cls == SERIAL_CLS
+        and r.acquired == place_name
+        and (r.exporter, r.group, r.cls, r.name) in owned
+    ]
     for r in mine:
         if _renamed(place, r) == resource_name:
             return r
@@ -180,14 +194,16 @@ async def console_ws(websocket: WebSocket, place_name: str, resource_name: str):
             recorder=writer if writer is not None else (existing.recorder if existing else None),
         )
     except OSError as e:
-        if writer is not None:
-            await writer.close()
-            if rec_id is not None:
-                await rec_store.finish(
-                    rec_id, byte_count=writer.byte_count, terminated_reason="error"
-                )
+        await _discard_recording(rec_store, writer, rec_id)
         logger.warning("exporter unreachable: %s", e)
         await websocket.close(code=1011)
+        return
+
+    if session.hold not in (None, token):
+        # A session of another hold was registered while this one was being
+        # set up. It is not shared; whoever owns it deals with it.
+        await _discard_recording(rec_store, writer, rec_id)
+        await websocket.close(code=WS_TRY_AGAIN_LATER)
         return
 
     if writer is not None and rec_id is not None:
@@ -220,6 +236,15 @@ async def console_ws(websocket: WebSocket, place_name: str, resource_name: str):
                 # Tie the timer to this user's hold: by the time it fires the
                 # place may have been released and acquired by someone else.
                 mgr.arm_grace(place_name, resource_name, hold=token)
+
+
+async def _discard_recording(rec_store, writer, rec_id) -> None:
+    """Finish a recording that was prepared for a session that never started."""
+    if writer is None:
+        return
+    await writer.close()
+    if rec_id is not None:
+        await rec_store.finish(rec_id, byte_count=writer.byte_count, terminated_reason="error")
 
 
 async def _close(websocket: WebSocket, code: int) -> None:

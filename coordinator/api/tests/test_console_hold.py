@@ -130,14 +130,20 @@ def _port(name="tty", *, acquired, exporter="exp", group="grp", cls="NetworkSeri
     )
 
 
+def _holding(name, *ports, **fields):
+    """A place whose current hold has acquired *ports*."""
+    paths = [[p.exporter, p.group, p.cls, p.name] for p in ports]
+    return PlaceModel(name=name, acquired_resources=paths, **fields)
+
+
 def test_port_acquired_by_the_place_is_found_by_its_name():
     port = _port(acquired="p")
-    assert serial_port_of(Client(PlaceModel(name="p"), [port]), "p", "tty") is port
+    assert serial_port_of(Client(_holding("p", port), [port]), "p", "tty") is port
 
 
 def test_port_acquired_by_another_place_is_not_found():
-    client = Client(PlaceModel(name="p"), [_port(acquired="q")])
-    assert serial_port_of(client, "p", "tty") is None
+    port = _port(acquired="q")
+    assert serial_port_of(Client(PlaceModel(name="p"), [port]), "p", "tty") is None
 
 
 def test_port_nobody_has_acquired_is_not_found_even_if_the_place_matches_it():
@@ -145,9 +151,26 @@ def test_port_nobody_has_acquired_is_not_found_even_if_the_place_matches_it():
     assert serial_port_of(Client(place, [_port(acquired=None)]), "p", "tty") is None
 
 
+def test_port_marked_with_the_place_s_name_but_not_part_of_its_hold_is_not_found():
+    """A place deleted while held leaves its name on the port; a new place of
+    that name has not acquired it."""
+    port = _port(acquired="p")
+    assert serial_port_of(Client(PlaceModel(name="p"), [port]), "p", "tty") is None
+
+
+def test_port_listed_for_the_hold_but_marked_for_another_place_is_not_found():
+    port = _port(acquired="q")
+    assert serial_port_of(Client(_holding("p", port), [port]), "p", "tty") is None
+
+
+def test_place_named_like_labgrid_s_broken_mark_owns_nothing():
+    port = _port(acquired="<broken>")
+    assert serial_port_of(Client(PlaceModel(name="<broken>"), [port]), "<broken>", "tty") is None
+
+
 def test_only_serial_ports_are_found():
-    client = Client(PlaceModel(name="p"), [_port(acquired="p", cls="NetworkPowerPort")])
-    assert serial_port_of(client, "p", "tty") is None
+    port = _port(acquired="p", cls="NetworkPowerPort")
+    assert serial_port_of(Client(_holding("p", port), [port]), "p", "tty") is None
 
 
 def test_unknown_place_has_no_ports():
@@ -157,8 +180,10 @@ def test_unknown_place_has_no_ports():
 def test_renamed_port_is_found_by_either_name_and_the_rename_wins():
     first = _port("tty", acquired="p", group="a")
     second = _port("tty", acquired="p", group="b")
-    place = PlaceModel(
-        name="p",
+    place = _holding(
+        "p",
+        first,
+        second,
         matches=[
             ResourceMatchModel(exporter="exp", group="a", cls="*"),
             ResourceMatchModel(exporter="exp", group="b", cls="*", rename="second"),

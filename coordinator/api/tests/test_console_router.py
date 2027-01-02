@@ -93,10 +93,12 @@ def console_app(tmp_path, echo_server, mock_client_with_data, monkeypatch):
             name="NetworkSerialPort",
             params={"host": host, "port": port},
             avail=True,
-            # labgrid marks a resource with the place that acquired it.
+            # labgrid marks a resource with the place that acquired it...
             acquired="vcu118-lab1",
         )
     )
+    # ...and lists it among the resources of that place's current hold.
+    mock_client_with_data._places["vcu118-lab1"].acquired_resources = [list(PORT_PATH)]
     # Ensure the place's match covers cls="*" (already does in fixture).
 
     @asynccontextmanager
@@ -129,6 +131,9 @@ def console_app(tmp_path, echo_server, mock_client_with_data, monkeypatch):
     loop.run_until_complete(cmgr.shutdown())
     loop.run_until_complete(rec.stop())
     loop.close()
+
+
+PORT_PATH = ("lab1-host", "VCU118_AD9081", "NetworkSerialPort", "NetworkSerialPort")
 
 
 def _dashboard_holds_the_place(c, place="vcu118-lab1"):
@@ -533,3 +538,54 @@ def test_hold_that_ended_while_the_console_was_being_attached_is_noticed_at_once
     _dashboard_hold(c, "alice")
     with c.websocket_connect(URL) as ws:
         _expect_close(ws, code=4403, seconds=3)
+
+
+def test_recreating_a_held_place_does_not_open_its_serial_port(console_app):
+    """Deleting a place does not release its resources: the port keeps the old
+    place's name on it, and a new place of that name has acquired nothing."""
+    c = console_app
+    _place(c).acquired = "ci-host/runner"
+    c.login("mallory")
+
+    coord = c.app.state.coordinator
+    c.loop.run_until_complete(coord.delete_place(PLACE))
+    assert c.post("/api/places", json={"name": PLACE}).status_code == 201
+    assert c.post(f"/api/places/{PLACE}/acquire").status_code == 200
+    port = c.app.state.coordinator._resources[-1]
+    assert port.acquired == PLACE and _place(c).acquired_resources == []
+
+    _refused(c, URL)
+    assert c.cmgr.get(PLACE, "NetworkSerialPort") is None
+    assert c.loop.run_until_complete(c.rec_store.list()) == []
+
+
+def test_session_of_another_hold_is_never_joined(console_app, monkeypatch):
+    """A session that turns up under this place's name but belongs to another
+    hold is not handed to this user, and is left as it was."""
+
+    class SomeoneElses:
+        is_closed = False
+        hold = (999, 1.0)
+        drop_reason = None
+        recorder = None
+
+        async def run(self, _ws):  # pragma: no cover - must not be reached
+            raise AssertionError("joined a session of another hold")
+
+    theirs = SomeoneElses()
+
+    async def get_or_create(*_args, **_kwargs):
+        return theirs
+
+    c = console_app
+    c.login("alice")
+    _dashboard_hold(c, "alice")
+    monkeypatch.setattr(c.cmgr, "get_or_create", get_or_create)
+
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with c.websocket_connect(URL):
+            pass
+    assert refused.value.code == 1013
+    assert theirs.hold == (999, 1.0)
+    (recording,) = c.loop.run_until_complete(c.rec_store.list())
+    assert recording.ended_at is not None and recording.terminated_reason == "error"
