@@ -20,6 +20,7 @@ import RequireAuth from "./auth/RequireAuth";
 import RequireAdmin from "./auth/RequireAdmin";
 import Deployments from "./pages/Deployments";
 import BoardHealth from "./pages/BoardHealth";
+import Agent from "./pages/Agent";
 
 function App() {
   return (
@@ -27,6 +28,7 @@ function App() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/admin/users" element={<RequireAdmin><AdminUsers /></RequireAdmin>} />
+        <Route path="/agent" element={<RequireAdmin><Agent /></RequireAdmin>} />
         <Route path="/" element={<Dashboard />} />
         <Route path="/places" element={<Places />} />
         <Route path="/resources" element={<Resources />} />

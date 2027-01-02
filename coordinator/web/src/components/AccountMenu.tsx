@@ -25,6 +25,9 @@ export default function AccountMenu() {
         {user.role === "admin" && (
           <MenuItem as={RLink} to="/admin/users">Manage users</MenuItem>
         )}
+        {user.role === "admin" && (
+          <MenuItem as={RLink} to="/agent">Lab agent</MenuItem>
+        )}
         <MenuItem onClick={async () => { await logout(); nav("/login"); }}>
           Log out
         </MenuItem>
