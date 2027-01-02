@@ -210,6 +210,13 @@ class Recorder:
 
             await db.commit()
 
+    async def prune_events(self, *, before: float) -> int:
+        """Delete Event Log entries older than *before*; returns how many."""
+        async with self._get_db() as db:
+            cursor = await db.execute("DELETE FROM events WHERE timestamp < ?", (before,))
+            await db.commit()
+            return cursor.rowcount
+
     # --- Query methods ---
 
     async def get_events(
@@ -348,6 +355,20 @@ class Recorder:
                 }
             )
         return results
+
+    async def get_exporter_last_seen(self) -> dict[str, float]:
+        """When each exporter's resources last changed availability, by exporter name."""
+        async with self._get_db() as db:
+            cursor = await db.execute(
+                "SELECT resource_key, MAX(changed_at) FROM resource_availability "
+                "GROUP BY resource_key"
+            )
+            rows = await cursor.fetchall()
+        last_seen: dict[str, float] = {}
+        for key, changed_at in rows:
+            exporter = key.split("/")[0]
+            last_seen[exporter] = max(last_seen.get(exporter, 0.0), changed_at)
+        return last_seen
 
     async def get_exporter_stats(self, days: int = 30) -> list[dict]:
         resource_stats = await self.get_resource_stats(days)

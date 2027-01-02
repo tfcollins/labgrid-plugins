@@ -44,11 +44,41 @@ class Settings(BaseSettings):
     netbox_ca_bundle: str | None = None  # CA file for a NetBox behind an internal CA
     netbox_cache_ttl_seconds: int = 60
 
+    # Lab agent: predefined check and cleanup tasks run by a model behind an
+    # OpenAI-compatible endpoint (for example a local vLLM). Off unless the URL
+    # and the model name are set.
+    agent_llm_url: str | None = None  # e.g. http://llm.example.lan:8000/v1
+    agent_llm_model: str | None = None
+    agent_llm_api_key: SecretStr | None = None
+    agent_llm_timeout_seconds: float = 120.0  # one model call
+    agent_max_steps: int = 30  # model turns per run
+    agent_run_timeout_seconds: float = 900.0  # a whole run
+    agent_run_retention_days: int = 30
+    # Retention the agent's cleanup task applies; 0 keeps everything.
+    event_retention_days: int = 0
+    health_run_retention_days: int = 0
+
     recovery_upload_dir: str = "/data/recovery-uploads"
     recovery_upload_max_bytes: int = 16 * 1024 * 1024 * 1024
     recovery_release_cache_dir: str = "/data/kuiper-releases"
 
     model_config = {"env_prefix": "LG_"}
+
+    @field_validator(
+        "agent_run_retention_days", "event_retention_days", "health_run_retention_days"
+    )
+    @classmethod
+    def _check_retention_days(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("retention must be 0 (keep everything) or a number of days")
+        return value
+
+    @field_validator("agent_max_steps")
+    @classmethod
+    def _check_agent_max_steps(cls, value: int) -> int:
+        if not 1 <= value <= 200:
+            raise ValueError("agent_max_steps must be between 1 and 200")
+        return value
 
     @field_validator("place_max_hold_seconds")
     @classmethod

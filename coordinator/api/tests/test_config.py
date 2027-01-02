@@ -33,3 +33,39 @@ def test_recording_defaults():
     assert s.recordings_dir == "/data/recordings"
     assert s.recording_retention_days == 30
     assert s.recording_max_bytes_per_place == 1024 * 1024 * 1024
+
+
+def test_agent_is_off_by_default():
+    s = Settings()
+    assert s.agent_llm_url is None
+    assert s.agent_llm_model is None
+    assert s.agent_run_retention_days == 30
+    # Nothing is pruned unless an operator asks for it.
+    assert s.event_retention_days == 0
+    assert s.health_run_retention_days == 0
+
+
+def test_agent_env_overrides(monkeypatch):
+    monkeypatch.setenv("LG_AGENT_LLM_URL", "http://llm.example.lan:8000/v1")
+    monkeypatch.setenv("LG_AGENT_LLM_MODEL", "qwen3-coder-next")
+    monkeypatch.setenv("LG_AGENT_LLM_API_KEY", "s3cret")
+    monkeypatch.setenv("LG_EVENT_RETENTION_DAYS", "90")
+    s = Settings()
+    assert s.agent_llm_url == "http://llm.example.lan:8000/v1"
+    assert s.agent_llm_model == "qwen3-coder-next"
+    assert s.agent_llm_api_key.get_secret_value() == "s3cret"
+    assert "s3cret" not in repr(s)
+    assert s.event_retention_days == 90
+
+
+def test_negative_retention_and_silly_step_limits_are_rejected(monkeypatch):
+    import pytest
+    from pydantic import ValidationError
+
+    monkeypatch.setenv("LG_EVENT_RETENTION_DAYS", "-1")
+    with pytest.raises(ValidationError):
+        Settings()
+    monkeypatch.delenv("LG_EVENT_RETENTION_DAYS")
+    monkeypatch.setenv("LG_AGENT_MAX_STEPS", "0")
+    with pytest.raises(ValidationError):
+        Settings()
