@@ -210,6 +210,9 @@ The plugin's REST API does not say when a host agent last reported, so a host ag
 stopped altogether is not detected by this task. The time NetBox keeps per board is that of
 the last apply that succeeded; the task is told not to read more into it.
 
+The model reads both lists a page at a time, and a page never holds a cut-off row: long
+texts are shortened within the row instead. A run is limited to ``LG_AGENT_MAX_STEPS`` steps,
+so a fleet of several hundred boards needs a higher limit for this task to read all of them.
 With more than 2000 boards, or 2000 proposals in one status, the list is not read and the
 task reports that instead of a partial picture.
 

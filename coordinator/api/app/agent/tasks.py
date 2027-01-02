@@ -188,8 +188,9 @@ Rules:
 - If a tool answers "configured": false or "plugin_installed": false, or with an error,
   report that once (severity warning for an error) and stop: there is nothing to read.
 - Both NetBox tools answer in pages. While next_offset is not null, call the tool again
-  with that offset before you conclude; "counts" and places_without_a_board already
-  cover every board.
+  with that offset before you conclude; "counts" already covers every board.
+- places_without_a_board lists all such places when it has as many names as
+  places_without_a_board_total says; otherwise report the total and the names you have.
 - Use list_places or list_exporters only to add context to a finding, for example whether
   the board's exporter host is connected.
 """,

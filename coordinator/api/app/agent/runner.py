@@ -46,10 +46,11 @@ How you work:
 - You can only read. Look with the tools before you conclude anything; never assume what
   a place, exporter or setting looks like.
 - Record every problem with report_finding, one call per problem.
-{changes}- Times are Unix seconds; "now" is given in the tool answers that need it.
+{changes}- Times are Unix seconds unless a tool gives them as dates; "now" is given in the tool
+  answers that need it.
 - When you are done, answer with a short summary for the admin (no tool call): what you
-  checked, what you found, what you proposed or cleaned. Plain text only: no Markdown, no
-  asterisks, no backticks, no headings. Start with the result, not with a title.
+  checked and what you found, and anything you proposed or cleaned. Plain text only: no
+  Markdown, no asterisks, no backticks, no headings. Start with the result, not with a title.
 """
 
 CAN_PROPOSE = """\

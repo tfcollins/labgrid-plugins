@@ -333,8 +333,12 @@ async def _netbox_place_info(ctx: AgentContext, args: dict):
 
 
 NETBOX_PROPOSAL_STATUSES = ("open", "applied", "dismissed", "stale", "obsolete")
-# Rows of one NetBox answer: a page fits under MAX_OUTPUT_CHARS with room to spare.
+# Most rows of one NetBox answer. A page is also filled by size, so that an
+# answer is never cut by MAX_TOOL_OUTPUT: a cut row would be skipped for good.
 NETBOX_PAGE = 25
+_PAGE_MARGIN = 300  # characters kept free under the cap
+_FIELD_MAX = 240  # longest text field of one row, as shown
+_PLACE_LIST_CHARS = 2500
 _OFFSET = {"type": "integer", "description": "First row to return (default 0); see next_offset"}
 # Boards an admin has to look at come first, so they are on the first page.
 _APPLY_ORDER = {"failed": 0, "pending": 1}
@@ -346,27 +350,79 @@ def _no_netbox(ctx: AgentContext) -> bool:
 
 def _offset(args: dict) -> int:
     offset = args.get("offset") or 0
+    if isinstance(offset, str) and offset.strip().isdigit():
+        offset = int(offset)  # models send numbers as text now and then
+    if isinstance(offset, float) and offset.is_integer():
+        offset = int(offset)
     if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
         raise ValueError("'offset' must be a whole number, 0 or more")
     return offset
 
 
-def _page(rows: list, offset: int) -> tuple[dict, list]:
-    page = rows[offset : offset + NETBOX_PAGE]
+def _dumps(value) -> str:
+    return json.dumps(value, default=str, separators=(",", ":"))
+
+
+def _clip_text(text: str, limit: int = _FIELD_MAX) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _clip(value, depth: int = 0):
+    """The same shape with long texts cut and long collections counted."""
+    if isinstance(value, str):
+        return _clip_text(value, 120)
+    if depth >= 3:
+        return "…" if isinstance(value, (dict, list)) else value
+    if isinstance(value, dict):
+        kept = {k: _clip(v, depth + 1) for k, v in list(value.items())[:8]}
+        if len(value) > 8:
+            kept["(more)"] = f"{len(value) - 8} more keys"
+        return kept
+    if isinstance(value, list):
+        return [_clip(v, depth + 1) for v in value[:8]] + (
+            [f"({len(value) - 8} more)"] if len(value) > 8 else []
+        )
+    return value
+
+
+def _short(value, limit: int = 400):
+    """A NetBox JSON value without secrets, as it is or cut down when it is long."""
+    value = _redact(value)
+    if len(json.dumps(value, default=str, ensure_ascii=False)) <= limit:
+        return value
+    clipped = _clip(value)
+    text = json.dumps(clipped, default=str, ensure_ascii=False, separators=(",", ":"))
+    return clipped if len(text) <= 2 * limit else text[:limit] + "… (shortened)"
+
+
+def _row(row: dict) -> dict:
+    return {k: _clip_text(v) if isinstance(v, str) else v for k, v in row.items()}
+
+
+def _paged(head: dict, tail: dict, key: str, rows: list, offset: int) -> dict:
+    """An answer with as many *rows* from *offset* as fit whole under the output cap.
+
+    At least one row and at most NETBOX_PAGE. next_offset counts the rows
+    really returned, so reading on from it misses nothing.
+    """
+    budget = MAX_TOOL_OUTPUT - _PAGE_MARGIN - len(_dumps({**head, **tail}))
+    page: list = []
+    for row in rows[offset : offset + NETBOX_PAGE]:
+        size = len(_dumps(row)) + 1
+        if page and size > budget:
+            break
+        page.append(row)
+        budget -= size
     end = offset + len(page)
     return {
+        **head,
         "total": len(rows),
         "offset": offset,
         "returned": len(page),
         "next_offset": end if end < len(rows) else None,
-    }, page
-
-
-def _short(value, limit: int = 300):
-    """A NetBox JSON value as it is, or as shortened text when it is long."""
-    value = _redact(value)
-    text = json.dumps(value, separators=(",", ":"), default=str)
-    return value if len(text) <= limit else text[:limit] + "... (shortened)"
+        **tail,
+        key: page,
+    }
 
 
 async def _netbox_rows(ctx: AgentContext, read) -> list | dict:
@@ -376,6 +432,9 @@ async def _netbox_rows(ctx: AgentContext, read) -> list | dict:
     try:
         rows = await read()
     except Exception as e:
+        logger.warning(
+            "agent could not read NetBox: %s (%s)", describe_failure(e), type(e).__name__
+        )
         # httpx names the request URL in its messages; this does not.
         return {"configured": True, "error": describe_failure(e)}
     if rows is None:
@@ -389,7 +448,7 @@ async def _netbox_rows(ctx: AgentContext, read) -> list | dict:
     "lifecycle state, whether it is managed from NetBox, and the status and message of the "
     "last apply on its exporter host. Adds whether a labgrid place of that name exists, and "
     "the places NetBox has no board for. Boards whose apply failed or is pending come "
-    f"first. At most {NETBOX_PAGE} boards per call: while next_offset is not null, call "
+    "first. One call returns as many boards as fit: while next_offset is not null, call "
     "again with it. Each board has a link to its NetBox page.",
     _obj({"offset": _OFFSET}),
 )
@@ -408,23 +467,33 @@ async def _netbox_boards(ctx: AgentContext, args: dict):
     counts: dict[str, int] = {}
     for b in boards:
         counts[b.get("apply_status")] = counts.get(b.get("apply_status"), 0) + 1
-    paging, page = _page(boards, offset)
-    return {
-        "configured": True,
-        "plugin_installed": True,
-        **paging,
-        "counts": counts,
-        "places_without_a_board": sorted(places - {b["name"] for b in boards}),
-        "boards": [{**b, "has_place": b["name"] in places} for b in page],
-    }
+    without = sorted(places - {b["name"] for b in boards})
+    shown, used = [], 0
+    for name in without:
+        used += min(len(name), 80) + 3
+        if shown and used > _PLACE_LIST_CHARS:
+            break
+        shown.append(_clip_text(name, 80))
+    return _paged(
+        {"configured": True, "plugin_installed": True},
+        {
+            "counts": counts,
+            # All of them when the numbers agree; list_places has the rest otherwise.
+            "places_without_a_board_total": len(without),
+            "places_without_a_board": shown,
+        },
+        "boards",
+        [_row({**b, "has_place": b["name"] in places}) for b in boards],
+        offset,
+    )
 
 
 @_tool(
     "netbox_proposals",
     "Changes the host agents proposed to NetBox after comparing a host with NetBox: board, "
     "host, kind, summary, what was found and what NetBox says, whether NetBox can apply it. "
-    f"They are approved or dismissed in NetBox, not here; each has a link. At most "
-    f"{NETBOX_PAGE} per call: while next_offset is not null, call again with it.",
+    "They are approved or dismissed in NetBox, not here; each has a link. One call returns "
+    "as many as fit: while next_offset is not null, call again with it.",
     _obj(
         {
             "status": {
@@ -448,16 +517,16 @@ async def _netbox_proposals(ctx: AgentContext, args: dict):
     proposals = await _netbox_rows(ctx, read)
     if isinstance(proposals, dict):
         return proposals
-    paging, page = _page(proposals, offset)
-    return {
-        "configured": True,
-        "plugin_installed": True,
-        "status": status,
-        **paging,
-        "proposals": [
-            {**p, **{k: _short(p[k]) for k in ("found", "netbox") if k in p}} for p in page
+    return _paged(
+        {"configured": True, "plugin_installed": True, "status": status},
+        {},
+        "proposals",
+        [
+            _row({**p, **{k: _short(p[k]) for k in ("found", "netbox") if k in p}})
+            for p in proposals
         ],
-    }
+        offset,
+    )
 
 
 # Handled by the runner; declared here so they are offered like any other tool.
@@ -513,7 +582,7 @@ def tool_specs(names: list[str] | tuple[str, ...]) -> list[dict]:
 
 def render(result: Any) -> str:
     """A tool answer as compact JSON, cut to the output cap."""
-    text = json.dumps(result, default=str, separators=(",", ":"))
+    text = _dumps(result)
     if len(text) > MAX_TOOL_OUTPUT:
         text = (
             text[:MAX_TOOL_OUTPUT]

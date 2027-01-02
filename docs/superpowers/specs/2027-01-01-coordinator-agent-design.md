@@ -254,3 +254,13 @@ Not changed, on purpose:
 - `netbox_boards` refuses to compare while the coordinator is disconnected.
 - A task without `propose_fix` gets a prompt that says it can only report.
 - A database error while closing a cancelled run no longer stops the worker.
+
+### After the re-review of PR B (head 7f7389c, request changes)
+
+A page of 25 rows could still exceed the 12,000-character cap with ordinary proposal rows,
+and the model would then skip the cut rows by following `next_offset`. Pages are now
+filled by size (`_paged`): as many whole rows as fit, at least one, with `next_offset`
+counting the rows really returned. Each text field of a row is limited to 240 characters,
+`found` / `netbox` are shortened structurally (no JSON inside a JSON string), and the list
+of places without a board is limited to about 2,500 characters with its total alongside.
+An offset sent as text or as a whole float is accepted.
