@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ..netbox import describe_failure
 from .context import AgentContext, match_pattern, matched_resources
 
 logger = logging.getLogger(__name__)
@@ -332,10 +333,54 @@ async def _netbox_place_info(ctx: AgentContext, args: dict):
 
 
 NETBOX_PROPOSAL_STATUSES = ("open", "applied", "dismissed", "stale", "obsolete")
+# Rows of one NetBox answer: a page fits under MAX_OUTPUT_CHARS with room to spare.
+NETBOX_PAGE = 25
+_OFFSET = {"type": "integer", "description": "First row to return (default 0); see next_offset"}
+# Boards an admin has to look at come first, so they are on the first page.
+_APPLY_ORDER = {"failed": 0, "pending": 1}
 
 
 def _no_netbox(ctx: AgentContext) -> bool:
     return ctx.netbox is None or not ctx.netbox.is_configured
+
+
+def _offset(args: dict) -> int:
+    offset = args.get("offset") or 0
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise ValueError("'offset' must be a whole number, 0 or more")
+    return offset
+
+
+def _page(rows: list, offset: int) -> tuple[dict, list]:
+    page = rows[offset : offset + NETBOX_PAGE]
+    end = offset + len(page)
+    return {
+        "total": len(rows),
+        "offset": offset,
+        "returned": len(page),
+        "next_offset": end if end < len(rows) else None,
+    }, page
+
+
+def _short(value, limit: int = 300):
+    """A NetBox JSON value as it is, or as shortened text when it is long."""
+    value = _redact(value)
+    text = json.dumps(value, separators=(",", ":"), default=str)
+    return value if len(text) <= limit else text[:limit] + "... (shortened)"
+
+
+async def _netbox_rows(ctx: AgentContext, read) -> list | dict:
+    """The rows of one NetBox list, or the answer that says why there are none."""
+    if _no_netbox(ctx):
+        return {"configured": False}
+    try:
+        rows = await read()
+    except Exception as e:
+        # httpx names the request URL in its messages; this does not.
+        return {"configured": True, "error": describe_failure(e)}
+    if rows is None:
+        return {"configured": True, "plugin_installed": False}
+    return rows
 
 
 @_tool(
@@ -343,21 +388,34 @@ def _no_netbox(ctx: AgentContext) -> bool:
     "Every board NetBox's DUT plugin knows, as the host agents (adi-lg agent) keep it: "
     "lifecycle state, whether it is managed from NetBox, and the status and message of the "
     "last apply on its exporter host. Adds whether a labgrid place of that name exists, and "
-    "the places NetBox has no board for. Each board has a link to its NetBox page.",
+    "the places NetBox has no board for. Boards whose apply failed or is pending come "
+    f"first. At most {NETBOX_PAGE} boards per call: while next_offset is not null, call "
+    "again with it. Each board has a link to its NetBox page.",
+    _obj({"offset": _OFFSET}),
 )
-async def _netbox_boards(ctx: AgentContext, _args: dict):
-    if _no_netbox(ctx):
-        return {"configured": False}
-    boards = await ctx.netbox.list_boards()
-    if boards is None:
-        return {"configured": True, "plugin_installed": False}
+async def _netbox_boards(ctx: AgentContext, args: dict):
+    offset = _offset(args)
+    boards = await _netbox_rows(ctx, ctx.netbox.list_boards if ctx.netbox else None)
+    if isinstance(boards, dict):
+        return boards
+    if not ctx.client.connected:
+        # With an empty place list every board would look like it has no place.
+        raise RuntimeError("the coordinator is not connected; boards cannot be compared")
     places = {p.name for p in ctx.client.get_places()}
-    known = {b["name"] for b in boards}
+    boards = sorted(
+        boards, key=lambda b: (_APPLY_ORDER.get(b.get("apply_status"), 2), b.get("name") or "")
+    )
+    counts: dict[str, int] = {}
+    for b in boards:
+        counts[b.get("apply_status")] = counts.get(b.get("apply_status"), 0) + 1
+    paging, page = _page(boards, offset)
     return {
         "configured": True,
         "plugin_installed": True,
-        "boards": [{**b, "has_place": b["name"] in places} for b in boards],
-        "places_without_a_board": sorted(places - known),
+        **paging,
+        "counts": counts,
+        "places_without_a_board": sorted(places - {b["name"] for b in boards}),
+        "boards": [{**b, "has_place": b["name"] in places} for b in page],
     }
 
 
@@ -365,14 +423,16 @@ async def _netbox_boards(ctx: AgentContext, _args: dict):
     "netbox_proposals",
     "Changes the host agents proposed to NetBox after comparing a host with NetBox: board, "
     "host, kind, summary, what was found and what NetBox says, whether NetBox can apply it. "
-    "They are approved or dismissed in NetBox, not here; each has a link.",
+    f"They are approved or dismissed in NetBox, not here; each has a link. At most "
+    f"{NETBOX_PAGE} per call: while next_offset is not null, call again with it.",
     _obj(
         {
             "status": {
                 "type": "string",
                 "enum": list(NETBOX_PROPOSAL_STATUSES),
                 "description": "Default: open",
-            }
+            },
+            "offset": _OFFSET,
         }
     ),
 )
@@ -380,12 +440,24 @@ async def _netbox_proposals(ctx: AgentContext, args: dict):
     status = args.get("status") or "open"
     if status not in NETBOX_PROPOSAL_STATUSES:
         raise ValueError(f"'status' must be one of {', '.join(NETBOX_PROPOSAL_STATUSES)}")
-    if _no_netbox(ctx):
-        return {"configured": False}
-    proposals = await ctx.netbox.list_proposals(status)
-    if proposals is None:
-        return {"configured": True, "plugin_installed": False}
-    return {"configured": True, "plugin_installed": True, "status": status, "proposals": proposals}
+    offset = _offset(args)
+
+    async def read():
+        return await ctx.netbox.list_proposals(status)
+
+    proposals = await _netbox_rows(ctx, read)
+    if isinstance(proposals, dict):
+        return proposals
+    paging, page = _page(proposals, offset)
+    return {
+        "configured": True,
+        "plugin_installed": True,
+        "status": status,
+        **paging,
+        "proposals": [
+            {**p, **{k: _short(p[k]) for k in ("found", "netbox") if k in p}} for p in page
+        ],
+    }
 
 
 # Handled by the runner; declared here so they are offered like any other tool.

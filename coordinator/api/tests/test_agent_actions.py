@@ -904,3 +904,16 @@ async def test_a_release_labgrid_does_not_answer_is_reported_as_unknown(ctx, mon
             {"place": "p", "holder": "bob/bob", "acquired_at": 5000.25},
             actor="ann",
         )
+
+
+@pytest.mark.asyncio
+async def test_an_orphan_release_labgrid_does_not_answer_is_reported_as_unknown(ctx, monkeypatch):
+    monkeypatch.setattr("app.places.release.RELEASE_TIMEOUT", 0.05)
+    ctx.client.places["p"] = PlaceModel(name="p", acquired=API_HOLDER, acquired_at=10.0)
+
+    async def hang(name, fromuser=None):
+        await asyncio.sleep(30)
+
+    ctx.client.release_place = hang
+    with pytest.raises(RuntimeError, match="may or may not"):
+        await run_action(ctx, "release_orphaned_api_hold", {"place": "p"}, actor="ann")

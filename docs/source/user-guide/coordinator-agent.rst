@@ -74,8 +74,9 @@ Tasks
    * - NetBox reports
      - 06:30 UTC
      - What the :doc:`netbox-agent` on each exporter host reported to NetBox: boards whose
-       last apply failed, changes waiting for a decision in NetBox, boards and places that
-       exist on one side only. It reports only; see `NetBox reports`_.
+       last apply failed or is still pending, changes waiting for a decision in NetBox,
+       boards and places that exist on one side only. It reports only; see
+       `NetBox reports`_.
 
 Each task has its own switch, its own schedule (a preset or a five-field cron expression, in
 UTC) and a **Run now** button. Runs are queued and executed one at a time. A task that is
@@ -194,18 +195,23 @@ log in to any host. It reads two lists from NetBox's DUT plugin, read-only:
   last apply on the exporter host;
 - the changes the host agents proposed and that nobody has decided yet.
 
-From those it reports, most urgent first: managed boards whose apply failed or has been
-pending for more than a day, open proposals per board (marked when NetBox cannot apply one by
-itself), active boards without a labgrid place, and places NetBox has no board for. Every
-finding links to the board or proposal in NetBox, because that is where these are approved,
-dismissed or retried. This task can propose nothing on the Lab agent page.
+From those it reports, most urgent first: boards whose apply failed (with the host agent's
+own message), boards whose apply is pending and what it is waiting for, open proposals per
+board (marked when NetBox cannot apply one by itself), active boards without a labgrid place,
+and places NetBox has no board for. Every finding links to the board or proposal in NetBox,
+because that is where these are approved, dismissed or retried. This task can propose nothing
+on the Lab agent page.
 
 The task needs ``LG_NETBOX_URL`` and ``LG_NETBOX_TOKEN`` (see :ref:`coordinator-netbox`); the
 token needs view permission on the DUT plugin's boards and proposals. Without NetBox the run
 ends at once, saying so, and the model is not asked. NetBox answers are reused for a minute.
 
 The plugin's REST API does not say when a host agent last reported, so a host agent that has
-stopped altogether is not detected by this task.
+stopped altogether is not detected by this task. The time NetBox keeps per board is that of
+the last apply that succeeded; the task is told not to read more into it.
+
+With more than 2000 boards, or 2000 proposals in one status, the list is not read and the
+task reports that instead of a partial picture.
 
 Settings
 --------

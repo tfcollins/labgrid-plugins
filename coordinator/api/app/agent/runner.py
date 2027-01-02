@@ -46,15 +46,21 @@ How you work:
 - You can only read. Look with the tools before you conclude anything; never assume what
   a place, exporter or setting looks like.
 - Record every problem with report_finding, one call per problem.
+{changes}- Times are Unix seconds; "now" is given in the tool answers that need it.
+- When you are done, answer with a short summary for the admin (no tool call): what you
+  checked, what you found, what you proposed or cleaned. Plain text only: no Markdown, no
+  asterisks, no backticks, no headings. Start with the result, not with a title.
+"""
+
+CAN_PROPOSE = """\
 - To change something, call propose_fix with one of the actions listed below. Propose a
   fix only when the data you read supports it and the action fits exactly. Each proposal
   is checked against the live lab immediately and its answer tells you what happened.
 - If a fix is refused, do not retry it with different arguments unless you have read new
   data that justifies them. If a fix is already waiting or was ignored by an admin, leave it.
-- Times are Unix seconds; "now" is given in the tool answers that need it.
-- When you are done, answer with a short summary for the admin (no tool call): what you
-  checked, what you found, what you proposed or cleaned. Plain text only: no Markdown, no
-  asterisks, no backticks, no headings. Start with the result, not with a title.
+"""
+REPORT_ONLY = """\
+- This task cannot change anything and cannot propose a fix. Report what you find.
 """
 
 VERIFY_PROMPT = """\
@@ -113,7 +119,8 @@ def _actions_text(task: TaskDef) -> str:
 
 
 def system_prompt(task: TaskDef) -> str:
-    return f"{BASE_PROMPT}\nYour task: {task.title}\n{task.instructions}\n{_actions_text(task)}\n"
+    base = BASE_PROMPT.format(changes=CAN_PROPOSE if "propose_fix" in task.tools else REPORT_ONLY)
+    return f"{base}\nYour task: {task.title}\n{task.instructions}\n{_actions_text(task)}\n"
 
 
 def _plain(text: str) -> str:
@@ -192,7 +199,11 @@ class AgentRunner:
                     raise
                 # Only the run was cancelled, before its first step: its own
                 # handler never ran, so the run is closed here.
-                await self._close_cancelled(run_id)
+                try:
+                    await self._close_cancelled(run_id)
+                except Exception:
+                    # The run stays open and can be cancelled again; the worker goes on.
+                    logger.exception("could not close cancelled agent run %s", run_id)
             except Exception:
                 logger.exception("agent run %s crashed outside execute()", run_id)
             finally:

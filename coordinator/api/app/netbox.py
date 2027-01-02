@@ -100,8 +100,14 @@ def _peer(port: dict) -> tuple[str | None, str | None]:
     return _name(peers[0].get("device")), peers[0].get("name")
 
 
+class NetBoxReadError(RuntimeError):
+    """A NetBox read this client gave up on; the message is safe to show."""
+
+
 def _describe(e: Exception) -> str:
     """A short, secret-free reason a lookup failed, for the place page."""
+    if isinstance(e, NetBoxReadError):
+        return str(e)
     if isinstance(e, httpx.HTTPStatusError):
         code = e.response.status_code
         if code in (401, 403):
@@ -112,6 +118,10 @@ def _describe(e: Exception) -> str:
     if isinstance(e, httpx.TransportError):
         return f"cannot reach NetBox: {e}"
     return f"NetBox lookup failed: {type(e).__name__}"
+
+
+# httpx puts the request URL into its messages; callers show this instead.
+describe_failure = _describe
 
 
 class NetBoxClient:
@@ -210,20 +220,20 @@ class NetBoxClient:
         for the usual TTL.
         """
         if self._setup_error:
-            raise RuntimeError(self._setup_error)
+            raise NetBoxReadError(self._setup_error)
         key = (path, repr(sorted(params.items())))
         cached = self._dut_cache.get(key)
         now = time.monotonic()
         if cached and now - cached[0] < self.ttl_seconds:
             return cached[1]
         rows: list[dict] | None = []
-        while len(rows) < self.MAX_ROWS:
+        while True:
             resp = await self._get_client().get(
                 DUT_API + path,
                 params={**params, "limit": str(self.PAGE_SIZE), "offset": str(len(rows))},
             )
-            if resp.status_code == 404:
-                rows = None
+            if resp.status_code == 404 and not rows:
+                rows = None  # no such plugin; a 404 on a later page is a failure
                 break
             resp.raise_for_status()
             body = resp.json()
@@ -231,6 +241,12 @@ class NetBoxClient:
             rows.extend(page)
             if not page or len(rows) >= body.get("count", 0):
                 break
+            if len(rows) >= self.MAX_ROWS:
+                # A cut list would make everything past the cut look missing.
+                raise NetBoxReadError(
+                    f"NetBox has more than {self.MAX_ROWS} rows in {path.strip('/')}; "
+                    "the list was not read"
+                )
         self._dut_cache[key] = (now, rows)
         return rows
 
@@ -251,7 +267,8 @@ class NetBoxClient:
                 "exporter_host": _name(b.get("exporter_host")),
                 "apply_status": b.get("apply_status"),
                 "apply_message": b.get("apply_message") or None,
-                "applied_at": b.get("applied_at"),
+                # Set when an apply succeeds; a pending or failed status leaves it alone.
+                "last_successful_apply": b.get("applied_at"),
                 "link": self._link(f"/plugins/dut/boards/{b.get('id')}/"),
             }
             for b in rows

@@ -406,7 +406,8 @@ async def test_list_boards_keeps_what_matters_and_links_to_the_netbox_page():
             "exporter_host": "tron-host",
             "apply_status": "failed",
             "apply_message": "exporter did not restart",
-            "applied_at": "2027-01-01T05:00:00Z",
+            # applied_at is the last apply that succeeded, not when the status was set.
+            "last_successful_apply": "2027-01-01T05:00:00Z",
             "link": "https://netbox.example/plugins/dut/boards/3/",
         }
     ]
@@ -474,3 +475,45 @@ async def test_dut_lists_say_when_the_plugin_is_missing_and_raise_when_netbox_fa
     with pytest.raises(httpx.ConnectError):
         await client.list_proposals("open")
     await client.close()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_a_dut_list_that_cannot_be_read_whole_is_an_error_not_a_short_list():
+    from app.netbox import NetBoxReadError, describe_failure
+
+    def page(request):
+        offset = int(request.url.params.get("offset", 0))
+        if offset >= 2:
+            return httpx.Response(404, json={"detail": "Not found."})
+        return httpx.Response(200, json={"count": 9, "results": [_BOARD, _BOARD]})
+
+    respx.get("http://netbox.mock/api/plugins/dut/boards/").mock(side_effect=page)
+    client = NetBoxClient(url="http://netbox.mock", token="t", ttl_seconds=60)
+    # A 404 in the middle is a failure, not "the plugin is not installed".
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.list_boards()
+
+    respx.get("http://netbox.mock/api/plugins/dut/proposals/").mock(
+        return_value=httpx.Response(200, json={"count": 9, "results": [_PROPOSAL, _PROPOSAL]})
+    )
+    client.MAX_ROWS = 4
+    with pytest.raises(NetBoxReadError, match="more than 4"):
+        await client.list_proposals("open")
+    await client.close()
+
+    assert describe_failure(NetBoxReadError("more than 4 rows")) == "more than 4 rows"
+
+
+def test_a_netbox_failure_is_described_without_the_url_or_the_token():
+    from app.netbox import describe_failure
+
+    request = httpx.Request("GET", "http://netbox.internal:8000/api/plugins/dut/boards/?limit=200")
+    forbidden = httpx.HTTPStatusError(
+        "Client error '403 Forbidden' for url 'http://netbox.internal:8000/api/...'",
+        request=request,
+        response=httpx.Response(403, request=request),
+    )
+    assert describe_failure(forbidden) == "NetBox rejected the API token (HTTP 403)"
+    assert describe_failure(httpx.ReadTimeout("")) == "NetBox did not answer in time"
+    assert "internal" not in describe_failure(ValueError("http://netbox.internal:8000 broke"))

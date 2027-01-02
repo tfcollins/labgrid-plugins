@@ -329,14 +329,21 @@ class FakeNetBox:
         return self.proposals
 
 
+def _nb_board(name, **kw):
+    return {
+        "name": name,
+        "state": "active",
+        "managed": True,
+        "apply_status": "in_sync",
+        "apply_message": None,
+        "link": f"https://netbox.example/plugins/dut/boards/{name}/",
+        **kw,
+    }
+
+
 @pytest.mark.asyncio
 async def test_netbox_boards_adds_whether_each_board_has_a_place(ctx):
-    ctx.netbox = FakeNetBox(
-        boards=[
-            {"name": "tron", "managed": True, "apply_status": "in_sync"},
-            {"name": "ghost", "managed": True, "apply_status": "failed"},
-        ]
-    )
+    ctx.netbox = FakeNetBox(boards=[_nb_board("tron"), _nb_board("ghost", apply_status="failed")])
     answer = await _call(ctx, "netbox_boards")
     assert answer["configured"] is True
     by_name = {b["name"]: b for b in answer["boards"]}
@@ -344,6 +351,37 @@ async def test_netbox_boards_adds_whether_each_board_has_a_place(ctx):
     assert by_name["ghost"]["has_place"] is False
     # "spare" is a place NetBox has no board for.
     assert answer["places_without_a_board"] == ["spare"]
+
+
+@pytest.mark.asyncio
+async def test_netbox_boards_puts_the_short_facts_and_the_troubled_boards_first(ctx):
+    boards = [_nb_board(f"ok-{i:03d}", apply_message="x" * 150) for i in range(70)]
+    boards.append(_nb_board("zz-broken", apply_status="failed"))
+    boards.append(_nb_board("zz-waiting", apply_status="pending"))
+    ctx.netbox = FakeNetBox(boards=boards)
+    text = await call_tool(ctx, "netbox_boards", {})
+    answer = json.loads(text)  # a cut-off answer would not parse
+    assert answer["total"] == 72 and answer["returned"] == len(answer["boards"]) < 72
+    assert answer["counts"] == {"failed": 1, "pending": 1, "in_sync": 70}
+    assert answer["places_without_a_board"] == ["spare", "tron"]
+    assert [b["name"] for b in answer["boards"][:2]] == ["zz-broken", "zz-waiting"]
+    # The key order is part of the contract: what must not be lost comes before the rows.
+    assert list(answer).index("places_without_a_board") < list(answer).index("boards")
+
+    seen, offset = [], 0
+    while offset is not None:
+        page = await _call(ctx, "netbox_boards", {"offset": offset})
+        seen += [b["name"] for b in page["boards"]]
+        offset = page["next_offset"]
+    assert sorted(seen) == sorted(b["name"] for b in boards)
+
+
+@pytest.mark.asyncio
+async def test_netbox_boards_does_not_compare_with_places_it_cannot_see(ctx):
+    ctx.netbox = FakeNetBox(boards=[_nb_board("tron")])
+    ctx.client.connected = False
+    answer = await _call(ctx, "netbox_boards")
+    assert "not connected" in answer["error"] and "boards" not in answer
 
 
 @pytest.mark.asyncio
@@ -358,11 +396,44 @@ async def test_netbox_proposals_default_to_the_open_ones(ctx):
 
 
 @pytest.mark.asyncio
+async def test_netbox_proposals_come_in_pages_with_long_values_shortened(ctx):
+    ctx.netbox = FakeNetBox(
+        proposals=[
+            {
+                "board": f"b{i}",
+                "summary": "s",
+                "found": {"blob": "y" * 5000, "password": "hunter2"},
+                "netbox": {"k": "v"},
+            }
+            for i in range(45)
+        ]
+    )
+    text = await call_tool(ctx, "netbox_proposals", {})
+    first = json.loads(text)
+    assert "hunter2" not in text
+    assert first["total"] == 45 and first["next_offset"] == first["returned"] < 45
+    assert len(json.dumps(first["proposals"][0]["found"])) < 400
+    assert first["proposals"][0]["netbox"] == {"k": "v"}
+    rest = await _call(ctx, "netbox_proposals", {"offset": first["next_offset"]})
+    assert rest["proposals"][0]["board"] == f"b{first['returned']}"
+
+
+@pytest.mark.asyncio
 async def test_netbox_tools_say_plainly_what_is_missing(ctx):
+    import httpx
+
     assert await _call(ctx, "netbox_boards") == {"configured": False}
     assert await _call(ctx, "netbox_proposals") == {"configured": False}
     ctx.netbox = FakeNetBox(boards=None, proposals=None)
     assert (await _call(ctx, "netbox_boards"))["plugin_installed"] is False
     assert (await _call(ctx, "netbox_proposals"))["plugin_installed"] is False
-    ctx.netbox = FakeNetBox(boards=RuntimeError("403 Forbidden"))
-    assert "403" in (await _call(ctx, "netbox_boards"))["error"]
+    request = httpx.Request("GET", "http://netbox.internal:8000/api/plugins/dut/boards/")
+    ctx.netbox = FakeNetBox(
+        boards=httpx.HTTPStatusError(
+            "Client error '403 Forbidden' for url 'http://netbox.internal:8000/api/x'",
+            request=request,
+            response=httpx.Response(403, request=request),
+        )
+    )
+    answer = await _call(ctx, "netbox_boards")
+    assert answer["error"] == "NetBox rejected the API token (HTTP 403)"

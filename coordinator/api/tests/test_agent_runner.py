@@ -1131,3 +1131,43 @@ async def test_the_netbox_task_reports_what_the_host_agents_posted(env):
     # The task has no way to change anything, whatever the model asks for.
     assert await env.store.list_proposals() == []
     assert "not available" in env.llm.calls[3]["messages"][-1]["content"]
+
+
+def test_a_report_only_task_is_not_told_to_propose_fixes():
+    from app.agent.runner import system_prompt
+
+    reporting = system_prompt(TASKS["netbox-reports"])
+    assert "call propose_fix" not in reporting
+    assert "cannot change anything" in reporting
+    assert "call propose_fix" in system_prompt(TASKS["labgrid-config"])
+
+
+def test_the_netbox_task_does_not_read_a_stopped_agent_into_the_last_good_apply():
+    text = TASKS["netbox-reports"].instructions
+    assert "applied_at" not in text
+    assert "last_successful_apply" in text and "not when" in text
+
+
+@pytest.mark.asyncio
+async def test_an_error_while_closing_a_cancelled_run_does_not_stop_the_worker(env):
+    runner = env.make(say("fine"))
+    real = env.store.finish_run
+    failed = []
+
+    async def broken(run_id, **kw):
+        if not failed:
+            failed.append(run_id)
+            raise RuntimeError("database is locked")
+        return await real(run_id, **kw)
+
+    run, _accepted = await _cancel_before_first_step(env, runner)
+    env.store.finish_run = broken
+    await asyncio.wait_for(runner.wait_idle(), 5)
+    assert failed == [run.id] and not runner._worker.done()
+    after = await runner.enqueue("labgrid-config", trigger="manual", triggered_by="ann")
+    await asyncio.wait_for(runner.wait_idle(), 5)
+    env.store.finish_run = real
+    assert (await env.store.get_run(after.id)).status == "succeeded"
+    # The run that could not be closed is still open, and can be cancelled again.
+    assert await runner.cancel(run.id) is True
+    assert (await env.store.get_run(run.id)).status == "cancelled"

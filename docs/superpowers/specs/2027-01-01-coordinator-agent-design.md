@@ -238,3 +238,19 @@ Not changed, on purpose:
   worker could die); the records written after an approved change are protected from a
   cancelled request; a release labgrid does not answer is reported as "may or may not
   still go through".
+
+### After the review of PR B (head 0f25f8c, approved with nits)
+
+- `applied_at` in the plugin is the last apply that **succeeded**; `pending` and `failed`
+  leave it alone. The "pending for more than a day means the host agent stopped" rule was
+  wrong in both directions and is gone. The field is passed on as
+  `last_successful_apply` and the task is told what it is.
+- The NetBox tools answer in pages of 25 with `total` / `next_offset`; `counts` and
+  `places_without_a_board` come before the rows and cover every board; boards whose apply
+  failed or is pending are sorted first. Long `found` / `netbox` values are shortened.
+- NetBox failures reach the model as the client's short description, without the request
+  URL. A 404 after the first page and a list longer than `MAX_ROWS` are errors, not a
+  missing plugin or a short list.
+- `netbox_boards` refuses to compare while the coordinator is disconnected.
+- A task without `propose_fix` gets a prompt that says it can only report.
+- A database error while closing a cancelled run no longer stops the worker.
