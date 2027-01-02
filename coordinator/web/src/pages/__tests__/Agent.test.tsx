@@ -197,6 +197,31 @@ describe("Agent page", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("keeps Run now available while only a verification run is active", async () => {
+    vi.mocked(agentApi.listTasks).mockResolvedValue([
+      { ...tasks[0], last_run: { ...run, status: "running", trigger: "approval" } },
+      { ...tasks[1], last_run: { ...run, task_id: "cleanup", status: "running" } },
+    ]);
+    renderPage();
+
+    const verifying = await screen.findByTestId("agent-task-labgrid-config");
+    expect(within(verifying).getByRole("button", { name: "Run now" })).toBeEnabled();
+    const busy = screen.getByTestId("agent-task-cleanup");
+    expect(within(busy).getByRole("button", { name: "Running" })).toBeDisabled();
+  });
+
+  it("reports an approval that could not be checked without losing the fix", async () => {
+    vi.mocked(agentApi.approveProposal).mockRejectedValue(
+      new Error("not applied, still waiting: the coordinator is not connected"),
+    );
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("tab", { name: /Proposed fixes/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    expect((await screen.findAllByText(/still waiting/)).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+  });
+
   it("shows a proposed fix with its reason and applies it on Approve", async () => {
     vi.mocked(agentApi.approveProposal).mockResolvedValue({
       ...proposal,

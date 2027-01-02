@@ -552,6 +552,31 @@ class AgentStore:
             )
             return [_proposal(r) for r in await cur.fetchall()]
 
+    async def count_proposals(self, status: str) -> int:
+        async with self._connect() as conn:
+            cur = await conn.execute(
+                "SELECT COUNT(*) FROM agent_proposals WHERE status = ?", (status,)
+            )
+            return (await cur.fetchone())[0]
+
+    async def fail_interrupted_proposals(self) -> int:
+        """Approvals the API was stopped in the middle of: nothing will finish them.
+
+        Whether the fix reached the lab is unknown, so they are closed as
+        failed with that said, which also lets the fix be proposed afresh.
+        """
+        async with self._connect() as conn:
+            cur = await conn.execute(
+                "UPDATE agent_proposals SET status = 'failed', result = ? "
+                "WHERE status = 'approved'",
+                (
+                    "interrupted by an API restart before the result was recorded; "
+                    "it may or may not have been applied, check the lab",
+                ),
+            )
+            await conn.commit()
+            return cur.rowcount
+
     async def set_proposal_status(
         self,
         proposal_id: int,
@@ -560,6 +585,7 @@ class AgentStore:
         expect: tuple[str, ...],
         decided_by: str | None = None,
         result: str | None = None,
+        clear_decision: bool = False,
     ) -> bool:
         """Move a proposal to *status* only from one of *expect*; False when it was elsewhere.
 
@@ -575,6 +601,8 @@ class AgentStore:
         if result is not None:
             sets.append("result = ?")
             params.append(result)
+        if clear_decision:
+            sets += ["decided_by = NULL", "decided_at = NULL", "result = NULL"]
         async with self._connect() as conn:
             cur = await conn.execute(
                 f"UPDATE agent_proposals SET {', '.join(sets)} "

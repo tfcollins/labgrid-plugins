@@ -45,7 +45,7 @@ switched off, and the model is first called when an admin switches a task on or 
 
 Lab data (place names, matches, tags, resource parameters, Event Log entries) is sent to the
 model endpoint, so point it at a model you run yourself. Resource parameters whose name looks
-like a secret (password, token, key) are left out.
+like a secret (password, token, key) and credentials inside URLs are left out.
 
 Tasks
 -----
@@ -92,8 +92,13 @@ A fix is stored as an action and its arguments, and shown with the model's reaso
 - **Ignore** keeps the fix from being proposed again on later runs. **Bring back** under the
   *Ignored* filter undoes that.
 
+If the lab cannot be checked at that moment (the API is reconnecting to the coordinator, or
+NetBox does not answer), Approve changes nothing and the fix stays waiting. An approval that
+is cut off by an API restart is marked *Failed* with a note to check the lab, because the
+dashboard cannot know whether the change went through.
+
 The same fix is never listed twice: while one is waiting or ignored, a later run that finds
-the same problem is told so and moves on.
+the same problem is told so and moves on. One run can propose at most 20 fixes.
 
 What the agent may change
 -------------------------
@@ -101,7 +106,7 @@ What the agent may change
 Applied automatically, by the Cleanup task only:
 
 - Remove the dashboard's acquisition record of a place that no longer exists or that the
-  dashboard no longer holds.
+  dashboard no longer holds. A record younger than 15 minutes is left alone.
 - Clear a per-place hold limit whose place no longer exists.
 - Release a place the dashboard holds although no dashboard user owns the hold.
 - Delete Event Log entries, board health runs (the latest run of each place is kept) and the
@@ -112,7 +117,7 @@ Applied automatically, by the Cleanup task only:
 Only after approval, in every task:
 
 - Take a place that no longer exists out of a board health schedule.
-- Delete a place match that selects no resource.
+- Delete a match that selects no resource, from a place that is not acquired.
 - Set or remove tags on a place.
 - Cancel a reservation.
 - Release a place from its holder (only the hold that was seen when the fix was proposed).
@@ -136,6 +141,7 @@ and each error.
 Two more places record what the agent did:
 
 - The :ref:`Event Log <dashboard-event-log>` gets an ``agent_run_finished`` entry per run
+  (run number, status and counts; the error of a failed run is only in the run's own log)
   and an ``agent_action_applied`` entry, with the place and the approving admin, for every
   change.
 - The API container log carries the same under the ``app.agent`` loggers.
@@ -220,4 +226,5 @@ enabled, ``/status`` answers ``{"enabled": false}`` and the others answer ``404`
    * - ``GET /proposals?status=``
      - Proposed fixes, optionally by status.
    * - ``POST /proposals/{id}/approve``, ``/ignore``, ``/reset``
-     - Apply, ignore, or bring back a fix.
+     - Apply, ignore, or bring back a fix. Approve answers ``503`` and leaves the fix
+       waiting when the lab cannot be checked.

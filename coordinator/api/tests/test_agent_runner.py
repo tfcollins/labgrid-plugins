@@ -11,7 +11,7 @@ import pytest_asyncio
 
 from app.agent.context import AgentContext
 from app.agent.llm import LLMError, LLMReply, ToolCall
-from app.agent.runner import AgentRunner, ProposalStateError
+from app.agent.runner import AgentRunner, ProposalStateError, ProposalUnavailable
 from app.agent.store import AgentStore
 from app.agent.tasks import TASKS, default_crons
 from app.board_health.store import BoardHealthStore
@@ -234,6 +234,18 @@ async def test_finished_run_is_written_to_the_event_log(env):
 
 
 @pytest.mark.asyncio
+async def test_the_event_log_does_not_repeat_a_failed_runs_error(env):
+    # The Event Log can be read without signing in; the error can name the
+    # model endpoint or quote its answer. That belongs in the admin-only run log.
+    runner = env.make(LLMError("cannot reach the model at http://llm.example.lan:8000/v1"))
+    run = await env.run(runner)
+    assert "llm.example.lan" in run.error_message
+    [event] = await env.events("agent_run_finished")
+    assert "failed" in event["details"] and f"run #{run.id}" in event["details"]
+    assert "llm.example.lan" not in event["details"]
+
+
+@pytest.mark.asyncio
 async def test_a_tool_that_is_not_part_of_the_task_is_answered_with_an_error(env):
     runner = env.make(call("delete_everything", {}), say("ok"))
     run = await env.run(runner)
@@ -439,6 +451,55 @@ async def test_an_ignored_fix_is_neither_queued_again_nor_applied_by_cleanup(env
 
 
 @pytest.mark.asyncio
+async def test_an_ignored_fix_stays_ignored_however_the_model_spells_it(env):
+    await env.ctx.hold_limits.set_override("gone", 3600, updated_by="ann")
+    runner = env.make(propose("clear_hold_limit_override", {"place": "gone"}), say("done"))
+    await env.run(runner, "dashboard-settings")
+    [proposal] = await env.store.list_proposals()
+    await runner.ignore(proposal.id, user="ann")
+
+    runner = env.make(propose("clear_hold_limit_override", {"place": " gone "}), say("done"))
+    await env.run(runner, "cleanup")
+    assert await env.ctx.hold_limits.overrides() == {"gone": 3600}
+    assert len(await env.store.list_proposals()) == 1
+    answer = json.loads(env.llm.calls[1]["messages"][-1]["content"])
+    assert answer["status"] == "ignored by an admin"
+
+
+@pytest.mark.asyncio
+async def test_a_fix_is_stored_and_compared_as_validated_not_as_typed(env):
+    env.ctx.client.places["p"] = PlaceModel(name="p", acquired="bob/bob", acquired_at=5000.25)
+    args = {"place": "p", "holder": "bob/bob", "acquired_at": 5000.25}
+    runner = env.make(
+        propose("release_place", args),
+        propose("release_place", {**args, "acquired_at": "5000.25", "holder": "bob/bob "}),
+        propose("release_place", {**args, "acquired_at": 5000.3}),
+        say("done"),
+    )
+    await env.run(runner)
+    [proposal] = await env.store.list_proposals()
+    assert proposal.args == args
+    second = json.loads(env.llm.calls[2]["messages"][-1]["content"])
+    assert second == {"status": "already waiting for approval", "proposal_id": proposal.id}
+    # A rounded time is another hold as far as the check can tell: refused, not queued.
+    third = json.loads(env.llm.calls[3]["messages"][-1]["content"])
+    assert third["status"] == "refused"
+
+
+@pytest.mark.asyncio
+async def test_a_run_cannot_flood_the_admin_with_proposals(env):
+    for i in range(30):
+        env.ctx.client.places[f"p{i}"] = PlaceModel(name=f"p{i}")
+    script = [propose("delete_place", {"place": f"p{i}"}) for i in range(30)]
+    runner = env.make(*script, say("done"), max_steps=40)
+    run = await env.run(runner)
+    assert run.status == "succeeded"
+    assert len(await env.store.list_proposals()) == 20
+    last = json.loads(env.llm.calls[30]["messages"][-1]["content"])
+    assert "no more fixes" in last["error"]
+
+
+@pytest.mark.asyncio
 async def test_cleanup_applying_a_fix_that_was_waiting_closes_that_proposal(env):
     await env.ctx.hold_limits.set_override("gone", 3600, updated_by="ann")
     runner = env.make(propose("clear_hold_limit_override", {"place": "gone"}), say("done"))
@@ -591,6 +652,51 @@ async def test_approved_fix_stays_applied_when_the_model_cannot_verify_it(env):
 
 
 @pytest.mark.asyncio
+async def test_a_fix_that_cannot_be_checked_right_now_stays_waiting(env):
+    # A reconnect or a NetBox outage says nothing about the lab: approving
+    # then must not close the proposal for good.
+    env.ctx.client.places["old"] = PlaceModel(name="old")
+    proposal = await _pending(env)
+    runner = env.make()
+    env.ctx.client.connected = False
+    with pytest.raises(ProposalUnavailable, match="not connected"):
+        await runner.approve(proposal.id, user="ann")
+    after = await env.store.get_proposal(proposal.id)
+    assert after.status == "pending" and after.decided_by is None
+    assert "old" in env.ctx.client.places
+    assert not await env.store.has_active_run("labgrid-config")
+
+    env.ctx.client.connected = True
+    runner = env.make(say("ok"))
+    assert (await runner.approve(proposal.id, user="ann")).status == "applied"
+
+
+@pytest.mark.asyncio
+async def test_an_interrupted_approval_is_closed_as_failed_not_left_open(env):
+    env.ctx.client.places["old"] = PlaceModel(name="old")
+    proposal = await _pending(env)
+    runner = env.make()
+    entered = asyncio.Event()
+
+    async def slow_delete(name):
+        entered.set()
+        await asyncio.sleep(30)
+
+    env.ctx.client.delete_place = slow_delete
+    task = asyncio.create_task(runner.approve(proposal.id, user="ann"))
+    await asyncio.wait_for(entered.wait(), 2)
+    task.cancel()  # the API is shutting down, or the request was dropped
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    after = await env.store.get_proposal(proposal.id)
+    assert after.status == "failed"
+    assert "interrupted" in after.result
+    assert not await env.store.has_active_run("labgrid-config")
+    [run] = (await env.store.list_runs())[0][:1]
+    assert run.trigger == "approval" and run.status == "failed"
+
+
+@pytest.mark.asyncio
 async def test_ignore_and_reset(env):
     env.ctx.client.places["old"] = PlaceModel(name="old")
     proposal = await _pending(env)
@@ -671,6 +777,69 @@ async def test_a_running_run_can_be_cancelled(env):
     assert (await env.store.get_run(first.id)).status == "cancelled"
     # The worker carries on with the next run.
     assert (await env.store.get_run(second.id)).status == "succeeded"
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_arriving_while_a_run_is_being_recorded_does_not_leave_it_open(env):
+    runner = env.make(say("all fine"))
+    runner.start()
+    real_finish = env.store.finish_run
+    seen = {}
+
+    async def finish_run(run_id, **kw):
+        # An admin's "Cancel run" lands just as the run completes on its own.
+        if "accepted" not in seen:
+            seen["accepted"] = await runner.cancel(run_id)
+        return await real_finish(run_id, **kw)
+
+    env.store.finish_run = finish_run
+    run = await runner.enqueue("labgrid-config", trigger="manual", triggered_by="ann")
+    await asyncio.wait_for(runner.wait_idle(), 5)
+    env.store.finish_run = real_finish
+    after = await env.store.get_run(run.id)
+    assert seen["accepted"] is False  # too late: the run had already ended
+    assert after.status == "succeeded"
+    assert not await env.store.has_active_run("labgrid-config")
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_while_the_first_is_recorded_does_not_leave_the_run_open(env):
+    started = asyncio.Event()
+
+    async def hang():
+        started.set()
+        await asyncio.sleep(30)
+
+    runner = env.make(hang, say("after"))
+    runner.start()
+    first = await runner.enqueue("labgrid-config", trigger="manual", triggered_by="ann")
+    await asyncio.wait_for(started.wait(), 2)
+
+    real_append = env.store.append_log
+    fired = []
+
+    async def append_log(run_id, kind, content):
+        if kind == "error" and not fired:
+            fired.append(await runner.cancel(first.id))
+        return await real_append(run_id, kind, content)
+
+    env.store.append_log = append_log
+    assert await runner.cancel(first.id) is True
+    await asyncio.wait_for(runner.wait_idle(), 5)
+    env.store.append_log = real_append
+    assert (await env.store.get_run(first.id)).status == "cancelled"
+    assert not await env.store.has_active_run("labgrid-config")
+
+
+@pytest.mark.asyncio
+async def test_a_run_left_open_without_a_worker_can_still_be_cancelled(env):
+    # Belt and braces: whatever left a row 'running', an admin can close it.
+    runner = env.make()
+    run = await env.store.create_run("cleanup", trigger="manual", triggered_by="ann")
+    await env.store.start_run(run.id, model="m")
+    assert await runner.cancel(run.id) is True
+    assert (await env.store.get_run(run.id)).status == "cancelled"
+    assert not await env.store.has_active_run("cleanup")
 
 
 @pytest.mark.asyncio

@@ -252,3 +252,52 @@ async def test_prune_removes_old_finished_runs_and_their_log_but_keeps_proposals
     assert await store.get_run(active.id) is not None
     kept = await store.get_proposal(prop.id)
     assert kept is not None and kept.run_id is None
+
+
+@pytest.mark.asyncio
+async def test_approvals_cut_off_by_a_restart_are_closed(store):
+    run = await store.create_run("cleanup", trigger="manual", triggered_by="ann")
+    stuck, _ = await store.create_proposal(
+        run_id=run.id,
+        task_id="cleanup",
+        action="delete_place",
+        args={"place": "a"},
+        title="Delete a",
+        reason=None,
+        risk="approval",
+    )
+    waiting, _ = await store.create_proposal(
+        run_id=run.id,
+        task_id="cleanup",
+        action="delete_place",
+        args={"place": "b"},
+        title="Delete b",
+        reason=None,
+        risk="approval",
+    )
+    await store.set_proposal_status(stuck.id, "approved", expect=("pending",), decided_by="ann")
+
+    assert await store.fail_interrupted_proposals() == 1
+    after = await store.get_proposal(stuck.id)
+    assert after.status == "failed" and "interrupted" in after.result
+    assert (await store.get_proposal(waiting.id)).status == "pending"
+    # The fix can be proposed again: nobody knows whether it was applied.
+    assert await store.find_open_proposal(stuck.fingerprint) is None
+
+
+@pytest.mark.asyncio
+async def test_proposals_are_counted_without_a_list_limit(store):
+    run = await store.create_run("cleanup", trigger="manual", triggered_by="ann")
+    for i in range(7):
+        await store.create_proposal(
+            run_id=run.id,
+            task_id="cleanup",
+            action="delete_place",
+            args={"place": f"p{i}"},
+            title=f"Delete p{i}",
+            reason=None,
+            risk="approval",
+        )
+    assert await store.count_proposals("pending") == 7
+    assert len(await store.list_proposals(status="pending", limit=3)) == 3
+    assert await store.count_proposals("ignored") == 0

@@ -17,7 +17,15 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .actions import ACTIONS, ActionError, ActionRefused, check_action, run_action
+from .actions import (
+    ACTIONS,
+    ActionError,
+    ActionRefused,
+    ActionUnavailable,
+    check_action,
+    parse_action,
+    run_action,
+)
 from .context import AgentContext
 from .llm import LLMError
 from .store import AgentRun, AgentStore, Proposal, fingerprint
@@ -62,6 +70,17 @@ took effect.
 
 class ProposalStateError(Exception):
     """The proposal is not in a state that allows what was asked (already decided, ...)."""
+
+
+class ProposalUnavailable(Exception):
+    """The fix could not be checked right now; it was not applied and is still waiting."""
+
+
+# More fixes than an admin will read carefully; a run that wants more is off the rails.
+MAX_PROPOSALS_PER_RUN = 20
+INTERRUPTED = (
+    "interrupted before the result was recorded; it may or may not have been applied, check the lab"
+)
 
 
 class _RunFailed(Exception):
@@ -136,6 +155,7 @@ class AgentRunner:
         self._current_id: int | None = None
         self._current_task: asyncio.Task | None = None
         self._cancel_requested: set[int] = set()
+        self._recording: set[int] = set()  # runs whose outcome is being written
 
     # --- Queue ---
 
@@ -193,15 +213,21 @@ class AgentRunner:
     async def cancel(self, run_id: int) -> bool:
         """Stop a waiting or running run. False when it had already finished."""
         if self._current_id == run_id and self._current_task is not None:
-            self._cancel_requested.add(run_id)
-            self._current_task.cancel()
+            if run_id in self._recording:
+                # Its outcome is already being written. Cancelling the task now
+                # would cut that write short and leave the run open for good.
+                return run_id in self._cancel_requested
+            if run_id not in self._cancel_requested:
+                self._cancel_requested.add(run_id)
+                self._current_task.cancel()
             return True
         run = await self.store.get_run(run_id)
-        if run is None or run.status != "pending":
+        if run is None or run.status not in ("pending", "running"):
             return False
-        return await self.store.finish_run(
-            run_id, status="cancelled", error_message="cancelled before it started"
-        )
+        # Pending: it has not started. Running without being the worker's
+        # current run: nothing will ever finish it, so close it here.
+        why = "cancelled before it started" if run.status == "pending" else "cancelled"
+        return await self.store.finish_run(run_id, status="cancelled", error_message=why)
 
     # --- One run ---
 
@@ -219,9 +245,8 @@ class AgentRunner:
             error = f"the run took longer than {self.run_timeout:.0f}s and was stopped"
         except asyncio.CancelledError:
             by_admin = run_id in self._cancel_requested
-            self._cancel_requested.discard(run_id)
             error = "cancelled by an admin" if by_admin else "stopped: the API is shutting down"
-            await self._finish(run, state, "cancelled", None, error)
+            await self._record(run, state, "cancelled", None, error)
             if by_admin:
                 return
             raise
@@ -230,7 +255,18 @@ class AgentRunner:
         except Exception as e:
             logger.exception("agent run %s (%s) failed", run_id, run.task_id)
             error = f"internal error: {type(e).__name__}: {e}"
-        await self._finish(run, state, status, summary, error)
+        await self._record(run, state, status, summary, error)
+
+    async def _record(
+        self, run: AgentRun, state: _RunState, status: str, summary: str | None, error: str | None
+    ) -> None:
+        """Write a run's outcome so that a cancel arriving meanwhile cannot cut it short."""
+        self._recording.add(run.id)
+        try:
+            await asyncio.shield(self._finish(run, state, status, summary, error))
+        finally:
+            self._recording.discard(run.id)
+            self._cancel_requested.discard(run.id)
 
     async def _finish(
         self, run: AgentRun, state: _RunState, status: str, summary: str | None, error: str | None
@@ -251,11 +287,12 @@ class AgentRunner:
             f"{run.task_id} ({run.trigger}): {status}, {len(state.findings)} findings, "
             f"{state.proposals} proposed, {state.applied} applied"
         )
-        if error:
-            detail += f" - {error}"
-        logger.info("Agent run %s finished: %s", run.id, detail)
+        logger.info("Agent run %s finished: %s%s", run.id, detail, f" - {error}" if error else "")
+        # The Event Log is readable without signing in. An error can name the
+        # model endpoint or quote its answer, so the event only points to the
+        # run, whose log is for admins.
         await self.ctx.recorder.record_event(
-            "agent_run_finished", user=run.triggered_by, details=detail
+            "agent_run_finished", user=run.triggered_by, details=f"run #{run.id}, {detail}"
         )
 
     async def _run(self, run: AgentRun, state: _RunState) -> str:
@@ -383,14 +420,22 @@ class AgentRunner:
                 "error": f"action '{name}' is not available in this task; "
                 f"available: {', '.join(task.actions) or 'none'}"
             }
+        if state.proposals + state.applied >= MAX_PROPOSALS_PER_RUN:
+            return {
+                "error": f"no more fixes in this run: {MAX_PROPOSALS_PER_RUN} were already "
+                "proposed. Record what is left with report_finding and finish."
+            }
         try:
+            # What is stored, compared and later applied is the validated form,
+            # so "gone" and " gone " are one fix and an ignored one stays ignored.
+            action, parsed = parse_action(name, raw)
+            raw = parsed.model_dump(mode="json")
             title = await check_action(self.ctx, name, raw)
         except ActionError as e:
             return {"error": str(e)}
         except ActionRefused as e:
             return {"status": "refused", "reason": str(e)}
 
-        action = ACTIONS[name]
         open_one = await self.store.find_open_proposal(fingerprint(name, raw))
         if open_one is not None and open_one.status == "ignored":
             return {"status": "ignored by an admin", "proposal_id": open_one.id}
@@ -479,9 +524,13 @@ class AgentRunner:
         ):
             raise ProposalStateError(f"proposal {proposal_id} is {proposal.status}, not pending")
 
-        run = await self.store.create_run(
-            proposal.task_id, trigger="approval", triggered_by=user, proposal_id=proposal.id
-        )
+        try:
+            run = await self.store.create_run(
+                proposal.task_id, trigger="approval", triggered_by=user, proposal_id=proposal.id
+            )
+        except BaseException:
+            await asyncio.shield(self._back_to_pending(proposal_id))
+            raise
         entry = {
             "proposal_id": proposal.id,
             "action": proposal.action,
@@ -490,8 +539,19 @@ class AgentRunner:
         }
         try:
             result = await run_action(self.ctx, proposal.action, proposal.args, actor=user)
+        except ActionUnavailable as e:
+            # Nothing is known about the lab, so nothing is decided: the fix
+            # goes back to waiting and can be approved again.
+            await self._back_to_pending(proposal_id)
+            await self.store.append_log(run.id, "action", {**entry, "not_applied": str(e)})
+            await self._finish(run, _RunState(), "failed", None, f"not applied: {e}")
+            raise ProposalUnavailable(f"not applied, still waiting: {e}") from e
         except (ActionRefused, ActionError) as e:
             await self._close_unapplied(run, proposal, "stale", str(e), entry)
+        except asyncio.CancelledError:
+            # The request or the API was stopped while labgrid was being asked.
+            await asyncio.shield(self._close_unapplied(run, proposal, "failed", INTERRUPTED, entry))
+            raise
         except Exception as e:
             logger.exception("approved agent action %s failed", proposal.action)
             await self._close_unapplied(run, proposal, "failed", f"{type(e).__name__}: {e}", entry)
@@ -502,6 +562,11 @@ class AgentRunner:
             await self.store.append_log(run.id, "action", {**entry, "result": result})
             self._queue.put_nowait(run.id)
         return await self._proposal(proposal_id)
+
+    async def _back_to_pending(self, proposal_id: int) -> None:
+        await self.store.set_proposal_status(
+            proposal_id, "pending", expect=("approved",), clear_decision=True
+        )
 
     async def _close_unapplied(
         self, run: AgentRun, proposal: Proposal, status: str, why: str, entry: dict

@@ -171,3 +171,26 @@ finishing or failing and for every applied action.
   from the `main.py` lifespan, so it can be tested without the whole app.
 - **Retention settings** `LG_EVENT_RETENTION_DAYS` and `LG_HEALTH_RUN_RETENTION_DAYS`
   default to 0 (keep everything): enabling cleanup never deletes history by surprise.
+
+## Changes after the independent review of PR #253
+
+- **Last look, then the request.** `delete_place`, `delete_place_match` and
+  `set_place_tags` ask NetBox first and read the place last, with nothing awaited between
+  that read and the coordinator request. labgrid deletes an acquired place without
+  complaint, so a place acquired during the NetBox lookup must be seen.
+- **Every read checks the connection** (`_live_place`), not only the entry to an action.
+- **`ActionUnavailable`** (a kind of refusal): the precondition could not be checked
+  (coordinator disconnected, NetBox not answering). An approval then leaves the proposal
+  pending and answers 503; only a changed situation makes a proposal stale.
+- **Proposals are stored and compared in validated form**, so a fix the admin ignored
+  stays ignored however the model spells its arguments. `release_place` matches the
+  acquire time to the millisecond, like the dashboard's own release.
+- **Interrupted approvals** are closed as failed ("check the lab"), in the request and
+  again at startup. A cancel that arrives while a run's outcome is being written no longer
+  leaves the run open, and a run left `running` without a worker can be cancelled.
+- `delete_place_match` refuses an acquired place; `remove_place_from_health_schedule`
+  refuses `*`; `delete_orphan_acquisition_row` leaves records younger than 15 minutes
+  (an acquire labgrid has not answered keeps its record).
+- A run may propose at most 20 fixes. The `agent_run_finished` event no longer repeats
+  the error text (the Event Log is readable without signing in). Redaction covers nested
+  parameters and credentials inside URLs.

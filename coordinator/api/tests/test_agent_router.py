@@ -136,18 +136,22 @@ def _propose(env, place="old"):
 
 
 def test_everything_needs_an_admin(agent_client):
+    from app.routers.agent import router
+
+    routes = sorted(
+        (method.lower(), "/api" + route.path.replace("{task_id}", "cleanup"))
+        for route in router.routes
+        for method in route.methods
+    )
+    routes = [(m, p.replace("{run_id}", "1").replace("{proposal_id}", "1")) for m, p in routes]
+    assert len(routes) == 11
     with agent_client.open() as c:
-        assert c.get("/api/agent/status").status_code == 401
+        for method, path in routes:
+            assert getattr(c, method)(path).status_code == 401, path
         agent_client.login(c, "alice")
-        for method, path in (
-            ("get", "/api/agent/status"),
-            ("get", "/api/agent/tasks"),
-            ("get", "/api/agent/runs"),
-            ("get", "/api/agent/proposals"),
-            ("post", "/api/agent/tasks/cleanup/run"),
-            ("post", "/api/agent/proposals/1/approve"),
-        ):
+        for method, path in routes:
             assert getattr(c, method)(path).status_code == 403, path
+    assert agent_client.loop.run_until_complete(agent_client.store.list_runs())[1] == 0
 
 
 def test_without_a_model_the_agent_reports_disabled_and_the_rest_is_404(agent_client):
@@ -301,6 +305,19 @@ def test_approving_a_stale_fix_changes_nothing_and_says_why(agent_client):
         body = c.post(f"/api/agent/proposals/{proposal.id}/approve").json()
     assert body["status"] == "stale"
     assert "acquired" in body["result"]
+    assert "old" in agent_client.coordinator._places
+
+
+def test_approving_while_the_lab_cannot_be_checked_leaves_the_fix_waiting(agent_client):
+    proposal = _propose(agent_client)
+    agent_client.coordinator._connected = False
+    with agent_client.open() as c:
+        agent_client.login(c, "root", role="admin")
+        r = c.post(f"/api/agent/proposals/{proposal.id}/approve")
+        assert r.status_code == 503
+        assert "still waiting" in r.json()["detail"]
+        [listed] = c.get("/api/agent/proposals", params={"status": "pending"}).json()
+        assert listed["id"] == proposal.id and listed["decided_by"] is None
     assert "old" in agent_client.coordinator._places
 
 

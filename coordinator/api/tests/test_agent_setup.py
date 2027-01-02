@@ -69,6 +69,16 @@ async def test_with_a_model_the_agent_starts_with_every_task_disabled(tmp_path):
     old = AgentStore(db)
     await old.initialize()
     stranded = await old.create_run("cleanup", trigger="manual", triggered_by="ann")
+    cut_off, _ = await old.create_proposal(
+        run_id=stranded.id,
+        task_id="cleanup",
+        action="delete_place",
+        args={"place": "p"},
+        title="Delete p",
+        reason=None,
+        risk="approval",
+    )
+    await old.set_proposal_status(cut_off.id, "approved", expect=("pending",), decided_by="ann")
 
     await start_agent(state, settings)
     try:
@@ -84,6 +94,8 @@ async def test_with_a_model_the_agent_starts_with_every_task_disabled(tmp_path):
         assert {t.task_id for t in tasks} == set(TASKS)
         assert not any(t.enabled for t in tasks)
         assert (await state.agent_store.get_run(stranded.id)).status == "failed"
+        # An approval cut off by the restart is not left "being applied" for ever.
+        assert (await state.agent_store.get_proposal(cut_off.id)).status == "failed"
         assert state.agent_scheduler is not None
     finally:
         await stop_agent(state)

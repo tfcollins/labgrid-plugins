@@ -130,7 +130,10 @@ function TaskCard({ task }: { task: AgentTask }) {
   const [choice, setChoice] = useState(isKnown ? task.cron_expression : "custom");
   const [custom, setCustom] = useState(task.cron_expression);
   const cron = choice === "custom" ? custom.trim() : choice;
-  const active = task.last_run?.status === "pending" || task.last_run?.status === "running";
+  // A verification run after an approval does not block starting the task.
+  const active =
+    task.last_run?.trigger !== "approval" &&
+    (task.last_run?.status === "pending" || task.last_run?.status === "running");
 
   const toggle = async () => {
     try {

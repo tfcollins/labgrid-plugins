@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from ..agent.actions import ACTIONS
-from ..agent.runner import AgentRunner, ProposalStateError
+from ..agent.runner import AgentRunner, ProposalStateError, ProposalUnavailable
 from ..agent.store import AgentRun, AgentStore, AgentTaskState
 from ..agent.tasks import TASKS, TaskDef
 from ..auth.dependencies import require_admin
@@ -90,12 +90,12 @@ async def get_status(request: Request, _user: User = Depends(require_admin)):
     if runner is None:
         return {"enabled": False}
     store: AgentStore = request.app.state.agent_store
-    pending = await store.list_proposals(status="pending")
+    pending = await store.count_proposals("pending")
     return {
         "enabled": True,
         "model": runner.llm.model,
         **runner.status(),
-        "pending_proposals": len(pending),
+        "pending_proposals": pending,
     }
 
 
@@ -211,6 +211,8 @@ async def _decide(request: Request, proposal_id: int, verb: str, user: User) -> 
         raise HTTPException(status_code=404, detail=str(e)) from e
     except ProposalStateError as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
+    except ProposalUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     return asdict(proposal)
 
 

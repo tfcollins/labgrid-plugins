@@ -24,6 +24,8 @@ from .context import AgentContext, match_pattern, matched_resources
 logger = logging.getLogger(__name__)
 
 DAY = 86400.0
+# Longer than any acquire through the API can stay unanswered.
+FRESH_RECORD_SECONDS = 900.0
 # A recovery upload is deleted when its request ends and a recovery times out
 # after 30 minutes, so a file this old was left behind by a crash.
 STALE_UPLOAD_SECONDS = DAY
@@ -37,6 +39,14 @@ class ActionError(Exception):
 
 class ActionRefused(Exception):
     """The action's precondition does not hold (any more); nothing was changed."""
+
+
+class ActionUnavailable(ActionRefused):
+    """The precondition cannot be checked right now; nothing was changed.
+
+    Unlike a plain refusal this says nothing about the lab: the same action
+    may well apply once the coordinator or NetBox answers again.
+    """
 
 
 class _Args(BaseModel):
@@ -104,15 +114,33 @@ def _register(action: Action) -> None:
 # --- Shared checks ---
 
 
+def _require_connected(ctx: AgentContext) -> None:
+    # A disconnected client has an empty or stale cache, in which every place
+    # looks deleted and every hold looks gone.
+    if not ctx.client.connected:
+        raise ActionUnavailable("the coordinator is not connected; nothing can be verified")
+
+
+def _live_place(ctx: AgentContext, name: str):
+    """The place as the coordinator reports it now, or None.
+
+    Every read an action bases a decision on goes through here, so a
+    connection lost while the action was waiting (for a lock, for NetBox) is
+    noticed instead of being read as "the place is gone".
+    """
+    _require_connected(ctx)
+    return ctx.client.get_place(name)
+
+
 def _require_place(ctx: AgentContext, name: str):
-    place = ctx.client.get_place(name)
+    place = _live_place(ctx, name)
     if place is None:
         raise ActionRefused(f"place '{name}' does not exist")
     return place
 
 
 def _require_absent(ctx: AgentContext, name: str) -> None:
-    if ctx.client.get_place(name) is not None:
+    if _live_place(ctx, name) is not None:
         raise ActionRefused(f"place '{name}' still exists")
 
 
@@ -128,7 +156,7 @@ async def _refuse_if_managed(ctx: AgentContext, name: str) -> None:
     try:
         board = await netbox.get_board(name)
     except Exception as e:
-        raise ActionRefused(
+        raise ActionUnavailable(
             f"cannot tell whether NetBox manages '{name}' ({type(e).__name__}); not changing it"
         ) from e
     if board and board.get("managed"):
@@ -155,9 +183,17 @@ def _plural(n: int, word: str) -> str:
 
 
 async def _check_orphan_row(ctx: AgentContext, args: PlaceArgs) -> None:
-    if await ctx.place_store.get(args.place) is None:
+    record = await ctx.place_store.get(args.place)
+    if record is None:
         raise ActionRefused(f"there is no acquisition record for '{args.place}'")
-    place = ctx.client.get_place(args.place)
+    if time.time() - record.acquired_at < FRESH_RECORD_SECONDS:
+        # An acquire labgrid has not answered yet keeps its record, and the
+        # record is what names the owner if the acquire completes late.
+        raise ActionRefused(
+            f"the acquisition record for '{args.place}' is recent; "
+            "its acquire may still be completing"
+        )
+    place = _live_place(ctx, args.place)
     if place is not None and is_api_identity(place.acquired, ctx.api_name):
         raise ActionRefused(f"the dashboard still holds '{args.place}'; its record is in use")
 
@@ -215,18 +251,25 @@ _register(
 # --- release_orphaned_api_hold ---
 
 
-async def _check_orphan_hold(ctx: AgentContext, args: PlaceArgs) -> None:
+async def _orphan_holder(ctx: AgentContext, args: PlaceArgs) -> str:
+    """The dashboard identity holding the place for nobody; refuses otherwise."""
+    if await ctx.place_store.get(args.place) is not None:
+        raise ActionRefused(f"'{args.place}' is held for a dashboard user; that hold is in use")
+    # Read after the database, so nothing is awaited between this look at the
+    # holder and the release request that names it.
     place = _require_place(ctx, args.place)
     if not is_api_identity(place.acquired, ctx.api_name):
         raise ActionRefused(f"'{args.place}' is not held by the dashboard")
-    if await ctx.place_store.get(args.place) is not None:
-        raise ActionRefused(f"'{args.place}' is held for a dashboard user; that hold is in use")
+    return place.acquired
+
+
+async def _check_orphan_hold(ctx: AgentContext, args: PlaceArgs) -> None:
+    await _orphan_holder(ctx, args)
 
 
 async def _apply_orphan_hold(ctx: AgentContext, args: PlaceArgs) -> str:
     async with ctx.place_store.lock(args.place):
-        await _check_orphan_hold(ctx, args)
-        holder = ctx.client.get_place(args.place).acquired
+        holder = await _orphan_holder(ctx, args)
         if not await release_hold_locked(ctx.client, ctx.place_store, args.place, holder=holder):
             raise ActionRefused(f"the hold on '{args.place}' ended before it was released")
     return f"released '{args.place}', which the dashboard held for nobody"
@@ -383,6 +426,8 @@ async def _check_schedule(ctx: AgentContext, args: ScheduleArgs):
     schedule = await ctx.health_store.get_schedule(args.schedule_id)
     if schedule is None:
         raise ActionRefused(f"there is no health schedule {args.schedule_id}")
+    if args.place == "*":
+        raise ActionRefused("'*' in a health schedule means every place, not a deleted place")
     if args.place not in schedule.places:
         raise ActionRefused(f"health schedule '{schedule.name}' does not list '{args.place}'")
     _require_absent(ctx, args.place)
@@ -427,23 +472,34 @@ _register(
 # --- delete_place_match ---
 
 
-async def _check_match(ctx: AgentContext, args: MatchArgs) -> None:
+def _dead_match(ctx: AgentContext, args: MatchArgs):
+    """The match, if it may be deleted right now. Awaits nothing."""
     place = _require_place(ctx, args.place)
     match = next((m for m in place.matches if match_pattern(m) == args.pattern), None)
     if match is None:
         raise ActionRefused(f"'{args.place}' has no match '{args.pattern}'")
+    if place.acquired:
+        raise ActionRefused(
+            f"'{args.place}' is acquired by {place.acquired}; its matches are left alone"
+        )
     hits = matched_resources(ctx.client.get_resources(), match)
     if hits:
         raise ActionRefused(
             f"'{args.pattern}' currently matches {_plural(len(hits), 'resource')}; it is in use"
         )
+    return match
+
+
+async def _check_match(ctx: AgentContext, args: MatchArgs) -> None:
+    _dead_match(ctx, args)
     await _refuse_if_managed(ctx, args.place)
 
 
 async def _apply_match(ctx: AgentContext, args: MatchArgs) -> str:
-    await _check_match(ctx, args)
-    place = ctx.client.get_place(args.place)
-    match = next(m for m in place.matches if match_pattern(m) == args.pattern)
+    # NetBox is asked first: the look at the lab must be the last thing
+    # before the request, with nothing awaited in between.
+    await _refuse_if_managed(ctx, args.place)
+    match = _dead_match(ctx, args)
     await ctx.client.delete_place_match(args.place, args.pattern, match.rename)
     return f"deleted match '{args.pattern}' from '{args.place}'"
 
@@ -471,17 +527,21 @@ def _tag_changes(place, args: TagArgs) -> tuple[dict[str, str], list[str]]:
     return to_set, to_remove
 
 
-async def _check_tags(ctx: AgentContext, args: TagArgs) -> None:
-    place = _require_place(ctx, args.place)
-    to_set, to_remove = _tag_changes(place, args)
+def _needed_tag_changes(ctx: AgentContext, args: TagArgs) -> tuple[dict[str, str], list[str]]:
+    to_set, to_remove = _tag_changes(_require_place(ctx, args.place), args)
     if not to_set and not to_remove:
         raise ActionRefused(f"'{args.place}' already has these tags")
+    return to_set, to_remove
+
+
+async def _check_tags(ctx: AgentContext, args: TagArgs) -> None:
+    _needed_tag_changes(ctx, args)
     await _refuse_if_managed(ctx, args.place)
 
 
 async def _apply_tags(ctx: AgentContext, args: TagArgs) -> str:
-    await _check_tags(ctx, args)
-    to_set, to_remove = _tag_changes(ctx.client.get_place(args.place), args)
+    await _refuse_if_managed(ctx, args.place)
+    to_set, to_remove = _needed_tag_changes(ctx, args)
     # labgrid merges the tags it is given and deletes a tag sent with an empty value.
     await ctx.client.set_place_tags(args.place, {**to_set, **{k: "" for k in to_remove}})
     parts = [f"set {k}={v}" for k, v in to_set.items()] + [f"removed {k}" for k in to_remove]
@@ -511,6 +571,7 @@ _register(
 
 
 async def _check_reservation(ctx: AgentContext, args: ReservationArgs) -> None:
+    _require_connected(ctx)
     for reservation in await ctx.client.get_reservations():
         if reservation.token == args.token:
             if reservation.state != args.state:
@@ -546,7 +607,9 @@ _register(
 def _proposed_hold(ctx: AgentContext, args: ReleaseArgs):
     """The place, if it is still in the hold the proposal was about."""
     place = _require_place(ctx, args.place)
-    same_time = place.acquired_at is not None and abs(place.acquired_at - args.acquired_at) < 1.0
+    # The same tolerance as the dashboard's own release: float noise only. A
+    # rounded time could name a later hold by the same holder.
+    same_time = place.acquired_at is not None and abs(place.acquired_at - args.acquired_at) < 1e-3
     if place.acquired != args.holder or not same_time:
         raise ActionRefused(
             f"'{args.place}' is in a different hold than the one proposed for release"
@@ -589,7 +652,8 @@ _register(
 # --- delete_place ---
 
 
-async def _check_delete(ctx: AgentContext, args: PlaceArgs) -> None:
+def _require_unused(ctx: AgentContext, args: PlaceArgs) -> None:
+    """Refuse unless the place is free and matches nothing right now. Awaits nothing."""
     place = _require_place(ctx, args.place)
     if place.acquired:
         raise ActionRefused(f"'{args.place}' is acquired by {place.acquired}")
@@ -597,11 +661,18 @@ async def _check_delete(ctx: AgentContext, args: PlaceArgs) -> None:
     hits = sum(len(matched_resources(resources, m)) for m in place.matches)
     if hits:
         raise ActionRefused(f"'{args.place}' still matches {_plural(hits, 'resource')}")
+
+
+async def _check_delete(ctx: AgentContext, args: PlaceArgs) -> None:
+    _require_unused(ctx, args)
     await _refuse_if_managed(ctx, args.place)
 
 
 async def _apply_delete(ctx: AgentContext, args: PlaceArgs) -> str:
-    await _check_delete(ctx, args)
+    # labgrid deletes an acquired place without complaint, so the look at the
+    # place is the last thing before the request: NetBox is asked first.
+    await _refuse_if_managed(ctx, args.place)
+    _require_unused(ctx, args)
     await ctx.client.delete_place(args.place)
     await ctx.hold_limits.clear_override(args.place)  # as DELETE /places/{name} does
     return f"deleted place '{args.place}'"
@@ -637,13 +708,6 @@ def parse_action(name: str, raw_args: dict) -> tuple[Action, Any]:
         )
         raise ActionError(f"invalid arguments for {name}: {problems}") from e
     return action, args
-
-
-def _require_connected(ctx: AgentContext) -> None:
-    # A disconnected client has an empty or stale cache, in which every place
-    # looks deleted and every hold looks gone.
-    if not ctx.client.connected:
-        raise ActionRefused("the coordinator is not connected; nothing can be verified")
 
 
 async def check_action(ctx: AgentContext, name: str, raw_args: dict) -> str:

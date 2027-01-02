@@ -128,6 +128,25 @@ async def test_secret_looking_resource_parameters_are_not_shown_to_the_model(ctx
     assert params["password"] == "<redacted>"
 
 
+def test_credentials_inside_urls_and_nested_parameters_are_redacted():
+    from app.agent.tools import _redact
+
+    cleaned = _redact(
+        {
+            "host": "http://admin:hunter2@10.0.0.5/outlet",
+            "extra": {"proxy": "exp1", "auth": {"password": "hunter2", "user": "admin"}},
+            "urls": ["rfc2217://root:hunter2@exp1:4000", "plain"],
+            "port": 4,
+        }
+    )
+    assert "hunter2" not in json.dumps(cleaned)
+    assert cleaned["host"] == "http://<redacted>@10.0.0.5/outlet"
+    assert cleaned["extra"]["proxy"] == "exp1"
+    assert cleaned["extra"]["auth"] == {"password": "<redacted>", "user": "admin"}
+    assert cleaned["urls"] == ["rfc2217://<redacted>@exp1:4000", "plain"]
+    assert cleaned["port"] == 4
+
+
 @pytest.mark.asyncio
 async def test_list_exporters_counts_resources_and_availability(ctx):
     answer = await _call(ctx, "list_exporters")
@@ -251,6 +270,34 @@ def test_tool_specs_are_openai_function_definitions():
         assert spec["function"]["parameters"]["type"] == "object"
     with pytest.raises(KeyError):
         tool_specs(["nope"])
+
+
+@pytest.mark.asyncio
+async def test_calling_every_tool_leaves_the_lab_and_the_database_as_they_were(ctx):
+    import sqlite3
+
+    await ctx.hold_limits.set_override("spare", 3600, updated_by="ann")
+    await ctx.place_store.claim("spare", 7)
+
+    def snapshot():
+        db = sqlite3.connect(ctx.recorder.db_path)
+        try:
+            dump = list(db.iterdump())
+        finally:
+            db.close()
+        lab = (
+            {n: p.model_dump() for n, p in ctx.client.places.items()},
+            [r.model_dump() for r in ctx.client.resources],
+        )
+        return dump, lab
+
+    before = snapshot()
+    # The fake coordinator has no method that changes anything, so a tool that
+    # tried one would answer with an error instead of data.
+    for name in TOOLS:
+        answer = await _call(ctx, name, {"place": "tron", "name": "tron"})
+        assert not answer.get("error"), (name, answer)
+    assert snapshot() == before
 
 
 def test_no_tool_can_change_the_lab():

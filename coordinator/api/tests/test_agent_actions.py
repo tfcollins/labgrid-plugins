@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 
@@ -9,7 +10,14 @@ import aiosqlite
 import pytest
 import pytest_asyncio
 
-from app.agent.actions import ACTIONS, ActionError, ActionRefused, check_action, run_action
+from app.agent.actions import (
+    ACTIONS,
+    ActionError,
+    ActionRefused,
+    ActionUnavailable,
+    check_action,
+    run_action,
+)
 from app.agent.context import AgentContext
 from app.agent.store import AgentStore
 from app.board_health.store import BoardHealthStore
@@ -114,6 +122,17 @@ async def ctx(tmp_path):
     await recorder.stop()
 
 
+async def _old_record(ctx, place, user_id=1, age=3600.0):
+    """An acquisition record that is not from an acquire still in flight."""
+    await ctx.place_store.claim(place, user_id)
+    async with aiosqlite.connect(ctx.place_store.db_path) as conn:
+        await conn.execute(
+            "UPDATE place_acquisitions SET acquired_at = ? WHERE place_name = ?",
+            (time.time() - age, place),
+        )
+        await conn.commit()
+
+
 def _match(exporter="exp1", group="g1"):
     return ResourceMatchModel(exporter=exporter, group=group, cls="*")
 
@@ -173,7 +192,7 @@ async def test_applied_action_is_written_to_the_event_log(ctx):
 
 @pytest.mark.asyncio
 async def test_acquisition_row_of_a_deleted_place_is_removed(ctx):
-    await ctx.place_store.claim("gone", 1)
+    await _old_record(ctx, "gone")
     await run_action(ctx, "delete_orphan_acquisition_row", {"place": "gone"}, actor="agent")
     assert await ctx.place_store.get("gone") is None
 
@@ -181,7 +200,7 @@ async def test_acquisition_row_of_a_deleted_place_is_removed(ctx):
 @pytest.mark.asyncio
 async def test_acquisition_row_is_removed_when_the_api_no_longer_holds_the_place(ctx):
     ctx.client.places["p"] = PlaceModel(name="p", acquired="bob-laptop/bob", acquired_at=1.0)
-    await ctx.place_store.claim("p", 1)
+    await _old_record(ctx, "p")
     await run_action(ctx, "delete_orphan_acquisition_row", {"place": "p"}, actor="agent")
     assert await ctx.place_store.get("p") is None
 
@@ -189,9 +208,38 @@ async def test_acquisition_row_is_removed_when_the_api_no_longer_holds_the_place
 @pytest.mark.asyncio
 async def test_acquisition_row_of_a_live_dashboard_hold_is_kept(ctx):
     ctx.client.places["p"] = PlaceModel(name="p", acquired=API_HOLDER, acquired_at=1.0)
-    await ctx.place_store.claim("p", 1)
+    await _old_record(ctx, "p")
     with pytest.raises(ActionRefused, match="still holds"):
         await run_action(ctx, "delete_orphan_acquisition_row", {"place": "p"}, actor="agent")
+    assert await ctx.place_store.get("p") is not None
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_acquisition_row_is_kept_for_an_acquire_that_may_still_complete(ctx):
+    # The API keeps the record of an acquire labgrid has not answered yet; if
+    # labgrid completes it late, the record is what says whose hold it is.
+    ctx.client.places["p"] = PlaceModel(name="p")
+    await ctx.place_store.claim("p", 1)
+    with pytest.raises(ActionRefused, match="may still be completing"):
+        await run_action(ctx, "delete_orphan_acquisition_row", {"place": "p"}, actor="agent")
+    assert await ctx.place_store.get("p") is not None
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_while_waiting_for_the_place_lock_stops_the_action(ctx):
+    # The check passed while connected; by the time the lock is free the
+    # cache is stale, and the record must not be judged against it.
+    await _old_record(ctx, "p")
+    lock = ctx.place_store.lock("p")
+    await lock.acquire()
+    task = asyncio.create_task(
+        run_action(ctx, "delete_orphan_acquisition_row", {"place": "p"}, actor="agent")
+    )
+    await asyncio.sleep(0.05)
+    ctx.client.connected = False
+    lock.release()
+    with pytest.raises(ActionUnavailable, match="not connected"):
+        await task
     assert await ctx.place_store.get("p") is not None
 
 
@@ -616,3 +664,116 @@ async def test_check_reports_without_changing_anything(ctx):
     assert "p" in ctx.client.places
     with pytest.raises(ActionRefused):
         await check_action(ctx, "delete_place", {"place": "nope"})
+
+
+# --- Nothing changes between the last check and the request ---
+
+
+class RacingNetBox(FakeNetBox):
+    """The lab changes during the NetBox lookup that precedes the request.
+
+    An action asks NetBox twice: when it is checked, and again when it is
+    applied. The change happens during the second, the last await before the
+    coordinator is asked to change something.
+    """
+
+    def __init__(self, meanwhile):
+        super().__init__()
+        self.meanwhile = meanwhile
+        self.lookups = 0
+
+    async def get_board(self, name):
+        self.lookups += 1
+        await asyncio.sleep(0)
+        if self.lookups == 2:
+            self.meanwhile()
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_place_acquired_during_the_netbox_lookup_is_not_deleted(ctx):
+    ctx.client.places["p"] = PlaceModel(name="p", matches=[_match()])
+
+    def ci_acquires():
+        ctx.client.places["p"].acquired = "ci/runner"
+
+    ctx.netbox = RacingNetBox(ci_acquires)
+    with pytest.raises(ActionRefused, match="acquired by ci/runner"):
+        await run_action(ctx, "delete_place", {"place": "p"}, actor="ann")
+    assert "p" in ctx.client.places
+
+
+@pytest.mark.asyncio
+async def test_a_match_that_starts_matching_during_the_netbox_lookup_is_kept(ctx):
+    ctx.client.places["p"] = PlaceModel(name="p", matches=[_match()])
+    ctx.netbox = RacingNetBox(lambda: ctx.client.resources.append(_resource()))
+    with pytest.raises(ActionRefused, match="currently matches 1 resource"):
+        await run_action(
+            ctx, "delete_place_match", {"place": "p", "pattern": "exp1/g1/*"}, actor="ann"
+        )
+    assert len(ctx.client.places["p"].matches) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_place_deleted_during_the_netbox_lookup_is_a_refusal_not_a_crash(ctx):
+    ctx.client.places["p"] = PlaceModel(name="p", matches=[_match()])
+    ctx.netbox = RacingNetBox(lambda: ctx.client.places.pop("p", None))
+    with pytest.raises(ActionRefused, match="does not exist"):
+        await run_action(ctx, "set_place_tags", {"place": "p", "set": {"a": "b"}}, actor="ann")
+    ctx.client.places["p"] = PlaceModel(name="p", matches=[_match()])
+    ctx.netbox = RacingNetBox(lambda: ctx.client.places.pop("p", None))
+    with pytest.raises(ActionRefused, match="does not exist"):
+        await run_action(
+            ctx, "delete_place_match", {"place": "p", "pattern": "exp1/g1/*"}, actor="ann"
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_match_of_an_acquired_place_is_not_deleted(ctx):
+    ctx.client.places["p"] = PlaceModel(
+        name="p", matches=[_match()], acquired="ci/runner", acquired_at=1.0
+    )
+    with pytest.raises(ActionRefused, match="acquired by ci/runner"):
+        await run_action(
+            ctx, "delete_place_match", {"place": "p", "pattern": "exp1/g1/*"}, actor="ann"
+        )
+    assert len(ctx.client.places["p"].matches) == 1
+
+
+@pytest.mark.asyncio
+async def test_every_place_wildcard_is_not_a_deleted_place_of_a_schedule(ctx):
+    schedule = await _schedule(ctx, ["*"])
+    with pytest.raises(ActionRefused, match="every place"):
+        await run_action(
+            ctx,
+            "remove_place_from_health_schedule",
+            {"schedule_id": schedule.id, "place": "*"},
+            actor="ann",
+        )
+    after = await ctx.health_store.get_schedule(schedule.id)
+    assert after.enabled and after.places == ["*"]
+
+
+@pytest.mark.asyncio
+async def test_a_release_names_the_exact_hold(ctx):
+    # A rounded acquire time could be a later hold by the same holder.
+    ctx.client.places["p"] = PlaceModel(name="p", acquired="bob/bob", acquired_at=5000.25)
+    for rounded in (5000.3, 5000, 5001.0):
+        with pytest.raises(ActionRefused, match="different hold"):
+            await check_action(
+                ctx, "release_place", {"place": "p", "holder": "bob/bob", "acquired_at": rounded}
+            )
+
+
+@pytest.mark.asyncio
+async def test_not_being_able_to_check_is_told_apart_from_a_changed_situation(ctx):
+    # A changed situation closes a proposal; a NetBox or coordinator outage must not.
+    ctx.client.places["p"] = PlaceModel(name="p", matches=[_match()])
+    ctx.netbox = FakeNetBox(fail=True)
+    with pytest.raises(ActionUnavailable, match="cannot tell whether NetBox manages"):
+        await run_action(ctx, "delete_place", {"place": "p"}, actor="ann")
+    ctx.netbox = None
+    ctx.client.connected = False
+    with pytest.raises(ActionUnavailable, match="not connected"):
+        await run_action(ctx, "delete_place", {"place": "p"}, actor="ann")
+    assert "p" in ctx.client.places

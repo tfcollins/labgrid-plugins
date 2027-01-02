@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 # Cap on one tool answer, in characters, so a large fleet cannot fill the context.
 MAX_TOOL_OUTPUT = 12_000
 
+# user:password@ in a URL, as some power and serial resources carry it.
+_URL_CREDENTIALS = re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@")
 _SECRET_KEY = re.compile(r"pass|token|secret|credential|api_?key|private", re.IGNORECASE)
 
 
@@ -55,8 +57,18 @@ def _tool(name: str, description: str, parameters: dict | None = None):
     return register
 
 
-def _redact(params: dict) -> dict:
-    return {k: ("<redacted>" if _SECRET_KEY.search(str(k)) else v) for k, v in params.items()}
+def _redact(value):
+    """Resource parameters without what looks like a credential, at any depth."""
+    if isinstance(value, dict):
+        return {
+            k: ("<redacted>" if _SECRET_KEY.search(str(k)) else _redact(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact(v) for v in value]
+    if isinstance(value, str):
+        return _URL_CREDENTIALS.sub(r"\1<redacted>@", value)
+    return value
 
 
 def _need(args: dict, key: str) -> str:

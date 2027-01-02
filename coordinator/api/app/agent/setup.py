@@ -35,6 +35,13 @@ async def start_agent(state: Any, settings: Any) -> None:
         logger.warning(
             "Marked %d agent run(s) interrupted by the last restart as failed.", stranded
         )
+    cut_off = await store.fail_interrupted_proposals()
+    if cut_off:
+        logger.warning(
+            "%d approved fix(es) were being applied when the API stopped; marked failed. "
+            "Check the lab: they may or may not have been applied.",
+            cut_off,
+        )
 
     key = settings.agent_llm_api_key
     llm = LLMClient(
