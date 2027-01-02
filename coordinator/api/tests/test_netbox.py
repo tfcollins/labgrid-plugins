@@ -348,3 +348,129 @@ async def test_get_board_raises_when_netbox_cannot_answer():
     with pytest.raises(httpx.ConnectError):
         await client.get_board("tron")
     await client.close()
+
+
+# --- DUT plugin lists, read for the lab agent ---
+
+_BOARD = {
+    "id": 3,
+    "url": "http://netbox.mock/api/plugins/dut/boards/3/",
+    "display": "tron",
+    "device": {"id": 11, "name": "tron", "url": "x"},
+    "setup": {"id": 2, "name": "ZCU102 + AD9081", "slug": "zcu102-ad9081"},
+    "exporter_host": {"id": 12, "name": "tron-host"},
+    "state": "active",
+    "extra_tags": {"secret-ish": "kept out"},
+    "template_vars": {"a": 1},
+    "managed": True,
+    "apply_status": "failed",
+    "apply_message": "exporter did not restart",
+    "applied_hash": "abc",
+    "applied_at": "2027-01-01T05:00:00Z",
+    "custom_fields": {},
+    "last_updated": "2027-01-01T05:00:01Z",
+}
+_PROPOSAL = {
+    "id": 8,
+    "board_name": "tron",
+    "device": 11,
+    "host": "tron-host",
+    "kind": "tag",
+    "fingerprint": "f00",
+    "summary": "tag carrier differs",
+    "found": {"carrier": "zcu102"},
+    "netbox": {"carrier": "zc706"},
+    "ops": [{"op": "set"}],
+    "applicable": True,
+    "status": "open",
+    "created": "2027-01-01T04:00:00Z",
+    "last_updated": "2027-01-01T04:00:00Z",
+}
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_list_boards_keeps_what_matters_and_links_to_the_netbox_page():
+    respx.get("http://netbox.mock/api/plugins/dut/boards/").mock(
+        return_value=httpx.Response(200, json={"count": 1, "results": [_BOARD]})
+    )
+    client = NetBoxClient(url="http://netbox.mock", token="t", public_url="https://netbox.example")
+    boards = await client.list_boards()
+    await client.close()
+    assert boards == [
+        {
+            "name": "tron",
+            "state": "active",
+            "managed": True,
+            "setup": "zcu102-ad9081",
+            "exporter_host": "tron-host",
+            "apply_status": "failed",
+            "apply_message": "exporter did not restart",
+            "applied_at": "2027-01-01T05:00:00Z",
+            "link": "https://netbox.example/plugins/dut/boards/3/",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_list_boards_reads_every_page_and_asks_again_only_after_the_ttl():
+    def page(request):
+        offset = int(request.url.params.get("offset", 0))
+        rows = [{**_BOARD, "id": i, "device": {"name": f"b{i}"}} for i in range(offset, offset + 2)]
+        return httpx.Response(200, json={"count": 5, "results": rows[: 5 - offset]})
+
+    route = respx.get("http://netbox.mock/api/plugins/dut/boards/").mock(side_effect=page)
+    client = NetBoxClient(url="http://netbox.mock", token="t", ttl_seconds=60)
+    client.PAGE_SIZE = 2
+    boards = await client.list_boards()
+    assert [b["name"] for b in boards] == ["b0", "b1", "b2", "b3", "b4"]
+    assert route.call_count == 3
+    await client.list_boards()
+    assert route.call_count == 3
+    await client.close()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_list_proposals_asks_for_one_status_and_drops_the_bulk():
+    route = respx.get("http://netbox.mock/api/plugins/dut/proposals/").mock(
+        return_value=httpx.Response(200, json={"count": 1, "results": [_PROPOSAL]})
+    )
+    client = NetBoxClient(url="http://netbox.mock", token="t")
+    proposals = await client.list_proposals("open")
+    await client.close()
+    assert route.calls[0].request.url.params["status"] == "open"
+    assert proposals == [
+        {
+            "board": "tron",
+            "host": "tron-host",
+            "kind": "tag",
+            "summary": "tag carrier differs",
+            "found": {"carrier": "zcu102"},
+            "netbox": {"carrier": "zc706"},
+            "applicable": True,
+            "status": "open",
+            "created": "2027-01-01T04:00:00Z",
+            "link": "http://netbox.mock/plugins/dut/proposals/8/",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_dut_lists_say_when_the_plugin_is_missing_and_raise_when_netbox_fails():
+    client = NetBoxClient(url="http://netbox.mock", token="t", ttl_seconds=0)
+    respx.get("http://netbox.mock/api/plugins/dut/boards/").mock(
+        return_value=httpx.Response(404, json={"detail": "Not found."})
+    )
+    assert await client.list_boards() is None
+    respx.get("http://netbox.mock/api/plugins/dut/boards/").mock(return_value=httpx.Response(403))
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.list_boards()
+    respx.get("http://netbox.mock/api/plugins/dut/proposals/").mock(
+        side_effect=httpx.ConnectError("down")
+    )
+    with pytest.raises(httpx.ConnectError):
+        await client.list_proposals("open")
+    await client.close()

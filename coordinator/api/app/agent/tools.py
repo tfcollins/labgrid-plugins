@@ -331,6 +331,63 @@ async def _netbox_place_info(ctx: AgentContext, args: dict):
     return (await ctx.netbox.get_place_info(place)).model_dump()
 
 
+NETBOX_PROPOSAL_STATUSES = ("open", "applied", "dismissed", "stale", "obsolete")
+
+
+def _no_netbox(ctx: AgentContext) -> bool:
+    return ctx.netbox is None or not ctx.netbox.is_configured
+
+
+@_tool(
+    "netbox_boards",
+    "Every board NetBox's DUT plugin knows, as the host agents (adi-lg agent) keep it: "
+    "lifecycle state, whether it is managed from NetBox, and the status and message of the "
+    "last apply on its exporter host. Adds whether a labgrid place of that name exists, and "
+    "the places NetBox has no board for. Each board has a link to its NetBox page.",
+)
+async def _netbox_boards(ctx: AgentContext, _args: dict):
+    if _no_netbox(ctx):
+        return {"configured": False}
+    boards = await ctx.netbox.list_boards()
+    if boards is None:
+        return {"configured": True, "plugin_installed": False}
+    places = {p.name for p in ctx.client.get_places()}
+    known = {b["name"] for b in boards}
+    return {
+        "configured": True,
+        "plugin_installed": True,
+        "boards": [{**b, "has_place": b["name"] in places} for b in boards],
+        "places_without_a_board": sorted(places - known),
+    }
+
+
+@_tool(
+    "netbox_proposals",
+    "Changes the host agents proposed to NetBox after comparing a host with NetBox: board, "
+    "host, kind, summary, what was found and what NetBox says, whether NetBox can apply it. "
+    "They are approved or dismissed in NetBox, not here; each has a link.",
+    _obj(
+        {
+            "status": {
+                "type": "string",
+                "enum": list(NETBOX_PROPOSAL_STATUSES),
+                "description": "Default: open",
+            }
+        }
+    ),
+)
+async def _netbox_proposals(ctx: AgentContext, args: dict):
+    status = args.get("status") or "open"
+    if status not in NETBOX_PROPOSAL_STATUSES:
+        raise ValueError(f"'status' must be one of {', '.join(NETBOX_PROPOSAL_STATUSES)}")
+    if _no_netbox(ctx):
+        return {"configured": False}
+    proposals = await ctx.netbox.list_proposals(status)
+    if proposals is None:
+        return {"configured": True, "plugin_installed": False}
+    return {"configured": True, "plugin_installed": True, "status": status, "proposals": proposals}
+
+
 # Handled by the runner; declared here so they are offered like any other tool.
 REPORT_TOOLS: dict[str, dict] = {
     "report_finding": {

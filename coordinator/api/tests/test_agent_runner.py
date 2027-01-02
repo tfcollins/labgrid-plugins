@@ -973,3 +973,161 @@ async def test_status_reports_the_running_and_waiting_runs(env):
     release.set()
     await runner.wait_idle()
     assert runner.status() == {"running_run_id": None, "queued": 0}
+
+
+# --- Third review round ---
+
+
+async def _cancel_before_first_step(env, runner):
+    runner.start()
+    await asyncio.sleep(0)  # the worker now waits on the queue
+    run = await env.store.create_run("labgrid-config", trigger="manual", triggered_by="ann")
+    runner._queue.put_nowait(run.id)
+    await asyncio.sleep(0)  # the worker created the run's task; it has not run a step yet
+    assert runner._current_id == run.id
+    return run, await runner.cancel(run.id)
+
+
+@pytest.mark.parametrize("python_310", [False, True])
+@pytest.mark.asyncio
+async def test_a_cancel_before_the_runs_first_step_closes_it_and_keeps_the_worker(env, python_310):
+    runner = env.make(say("fine"))
+    if python_310:
+        runner._worker_cancelling = lambda: None  # Task.cancelling() does not exist there
+    run, accepted = await _cancel_before_first_step(env, runner)
+    assert accepted is True
+    await asyncio.wait_for(runner.wait_idle(), 5)
+    assert (await env.store.get_run(run.id)).status == "cancelled"
+    assert not runner._worker.done()
+    assert runner._cancel_requested == set()
+    # The worker is still there for the next run.
+    after = await runner.enqueue("labgrid-config", trigger="manual", triggered_by="ann")
+    await asyncio.wait_for(runner.wait_idle(), 5)
+    assert (await env.store.get_run(after.id)).status == "succeeded"
+
+
+@pytest.mark.parametrize("python_310", [False, True])
+@pytest.mark.asyncio
+async def test_two_cancels_at_the_start_of_a_run_do_not_stop_the_worker(env, python_310):
+    runner = env.make(say("fine"))
+    if python_310:
+        runner._worker_cancelling = lambda: None
+    real = env.store.finish_run
+    closing, gate = asyncio.Event(), asyncio.Event()
+
+    async def slow_finish(run_id, **kw):
+        closing.set()
+        await gate.wait()
+        return await real(run_id, **kw)
+
+    run, first = await _cancel_before_first_step(env, runner)
+    env.store.finish_run = slow_finish
+    await asyncio.wait_for(closing.wait(), 5)
+    second = await runner.cancel(run.id)  # lands while the run is being closed
+    gate.set()
+    await asyncio.wait_for(runner.wait_idle(), 5)
+    env.store.finish_run = real
+    assert first is True and second is True
+    assert (await env.store.get_run(run.id)).status == "cancelled"
+    assert not runner._worker.done()
+
+
+@pytest.mark.asyncio
+async def test_stop_as_a_run_finishes_does_not_hang_where_cancelling_is_unknown(env):
+    runner = env.make(say("fine"))
+    runner._worker_cancelling = lambda: None  # Python 3.10
+    runner.start()
+    await runner.enqueue("labgrid-config", trigger="manual", triggered_by="ann")
+    for _ in range(200):
+        await asyncio.sleep(0)
+        if runner._current_task is not None:
+            break
+    worker = runner._worker
+
+    def stop_now(_task):  # what stop() does, in the turn in which the run completes
+        runner._stopping = True
+        worker.cancel()
+
+    runner._current_task.add_done_callback(stop_now)
+    done, _waiting = await asyncio.wait({worker}, timeout=2)
+    assert done, "the worker swallowed its own cancellation; stop() would wait for ever"
+    runner._worker = None
+
+
+@pytest.mark.asyncio
+async def test_an_approval_cancelled_while_its_result_is_written_is_still_recorded(env):
+    env.ctx.client.places["old"] = PlaceModel(name="old")
+    proposal = await _pending(env)
+    runner = env.make()
+    real = env.store.set_proposal_status
+    writing, gate = asyncio.Event(), asyncio.Event()
+
+    async def slow(proposal_id, status, **kw):
+        if status == "applied":
+            writing.set()
+            await gate.wait()
+        return await real(proposal_id, status, **kw)
+
+    env.store.set_proposal_status = slow
+    task = asyncio.create_task(runner.approve(proposal.id, user="ann"))
+    await asyncio.wait_for(writing.wait(), 5)
+    assert "old" not in env.ctx.client.places  # the place is already deleted
+    task.cancel()
+    gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if (await env.store.get_proposal(proposal.id)).status != "approved":
+            break
+    env.store.set_proposal_status = real
+    assert (await env.store.get_proposal(proposal.id)).status == "applied"
+
+
+# --- netbox-reports ---
+
+
+def test_the_netbox_task_can_only_report():
+    task = TASKS["netbox-reports"]
+    assert task.actions == () and not task.auto_apply_safe and task.housekeeping == ()
+    assert "propose_fix" not in task.tools
+    assert {"netbox_boards", "netbox_proposals", "report_finding"} <= set(task.tools)
+    assert task.default_cron == "30 6 * * *"
+
+
+@pytest.mark.asyncio
+async def test_the_netbox_task_does_not_ask_the_model_without_netbox(env):
+    runner = env.make(say("should not be asked"))
+    run = await env.run(runner, "netbox-reports")
+    assert run.status == "succeeded"
+    assert "NetBox is not configured" in run.summary
+    assert env.llm.calls == [] and run.steps == 0
+
+
+@pytest.mark.asyncio
+async def test_the_netbox_task_reports_what_the_host_agents_posted(env):
+    class NetBox:
+        is_configured = True
+
+        async def list_boards(self):
+            return [{"name": "tron", "managed": True, "apply_status": "failed"}]
+
+        async def list_proposals(self, status):
+            return []
+
+    env.ctx.netbox = NetBox()
+    runner = env.make(
+        call("netbox_boards", {}),
+        call(
+            "report_finding",
+            {"severity": "error", "title": "tron: apply failing", "detail": "see NetBox"},
+        ),
+        propose("delete_place", {"place": "tron"}),
+        say("one board is failing"),
+    )
+    run = await env.run(runner, "netbox-reports")
+    assert run.status == "succeeded"
+    assert [f["title"] for f in run.findings] == ["tron: apply failing"]
+    # The task has no way to change anything, whatever the model asks for.
+    assert await env.store.list_proposals() == []
+    assert "not available" in env.llm.calls[3]["messages"][-1]["content"]

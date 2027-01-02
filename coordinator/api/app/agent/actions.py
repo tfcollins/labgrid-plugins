@@ -19,7 +19,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, StringConstraints, ValidationError
 
-from ..places.release import is_api_identity, release_hold_locked
+from ..places.release import ReleaseNotAnswered, is_api_identity, release_hold_locked
 from .context import AgentContext, match_pattern, matched_resources
 
 logger = logging.getLogger(__name__)
@@ -672,13 +672,19 @@ async def _apply_release(ctx: AgentContext, args: ReleaseArgs) -> str:
         # Read after the wait for the lock, connection included: what was true
         # before it says nothing about the hold now.
         place = _proposed_hold(ctx, args)
-        released = await release_hold_locked(
-            ctx.client,
-            ctx.place_store,
-            args.place,
-            holder=args.holder,
-            acquired_at=place.acquired_at,
-        )
+        try:
+            released = await release_hold_locked(
+                ctx.client,
+                ctx.place_store,
+                args.place,
+                holder=args.holder,
+                acquired_at=place.acquired_at,
+            )
+        except ReleaseNotAnswered as e:
+            raise ActionTimedOut(
+                f"{e}; '{args.place}' is still held, but the release may or may not still "
+                "go through, check the lab"
+            ) from e
     if not released:
         raise ActionRefused(f"the hold on '{args.place}' ended before it was released")
     return f"released '{args.place}' from {args.holder}"

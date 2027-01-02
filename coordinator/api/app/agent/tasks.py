@@ -45,6 +45,8 @@ class TaskDef:
     # Safe actions are applied at once instead of waiting for approval.
     auto_apply_safe: bool = False
     housekeeping: tuple[str, ...] = ()
+    # Not run (and the model not asked) while this dashboard has no NetBox.
+    requires_netbox: bool = False
 
 
 LABGRID_CONFIG = TaskDef(
@@ -147,7 +149,56 @@ Report what you cleaned and what you left for approval.
     housekeeping=HOUSEKEEPING,
 )
 
-TASKS: dict[str, TaskDef] = {t.id: t for t in (LABGRID_CONFIG, DASHBOARD_SETTINGS, CLEANUP)}
+NETBOX_REPORTS = TaskDef(
+    id="netbox-reports",
+    title="NetBox reports",
+    description="Reads what the agents on the exporter hosts reported to NetBox: boards whose "
+    "last apply failed, changes waiting for a decision in NetBox, boards and places that "
+    "exist on one side only. Reports only; those fixes are decided in NetBox. Needs NetBox.",
+    default_cron="30 6 * * *",
+    instructions="""\
+Summarise what the host agents (adi-lg agent, one per exporter host) reported to NetBox.
+They compare each host with NetBox on their own schedule; you do not re-check hosts, you
+read their results with netbox_boards and netbox_proposals and rank them for an admin.
+
+Look for:
+- A managed board whose apply_status is "failed": error. Quote apply_message and applied_at.
+- A managed board whose apply_status is "pending" although applied_at is more than a day
+  before the current time: warning, the host agent may not be running.
+- Open proposals (netbox_proposals): one finding per board, listing each proposal's kind
+  and summary. "applicable": false means NetBox cannot apply it by itself and someone has
+  to look at the host: warning. Otherwise info.
+- A board in state "active" with has_place false: warning, NetBox expects a labgrid place
+  that does not exist. Boards in state "onboarding" or "pending" are still being set up:
+  do not report them for a missing place.
+- places_without_a_board: info, one finding listing them; those places are not in NetBox.
+- Boards in state "unmanaged" that do have a place: leave them out unless something above
+  applies.
+
+Rules:
+- Every finding names the board and includes its NetBox link, so the admin can act there.
+- Proposals and applies are approved, dismissed and retried in NetBox, never here. Say so
+  once in the summary; do not tell the admin to use this page for them.
+- If a tool answers "configured": false or "plugin_installed": false, or with an error,
+  report that once (severity warning for an error) and stop: there is nothing to read.
+- Use list_places or list_exporters only to add context to a finding, for example whether
+  the board's exporter host is connected.
+""",
+    tools=(
+        "netbox_boards",
+        "netbox_proposals",
+        "netbox_place_info",
+        "list_places",
+        "get_place",
+        "list_exporters",
+        "report_finding",
+    ),
+    requires_netbox=True,
+)
+
+TASKS: dict[str, TaskDef] = {
+    t.id: t for t in (LABGRID_CONFIG, DASHBOARD_SETTINGS, CLEANUP, NETBOX_REPORTS)
+}
 
 
 def default_crons() -> dict[str, str]:

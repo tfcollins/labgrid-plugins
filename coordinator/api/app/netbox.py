@@ -139,6 +139,7 @@ class NetBoxClient:
                 logger.error("%s", self._setup_error)
         self._cache: dict[str, tuple[float, PlaceNetBoxResponse]] = {}
         self._client: httpx.AsyncClient | None = None
+        self._dut_cache: dict[tuple[str, str], tuple[float, list[dict] | None]] = {}
 
     @property
     def is_configured(self) -> bool:
@@ -195,6 +196,87 @@ class NetBoxClient:
         resp.raise_for_status()
         results = resp.json().get("results", [])
         return results[0] if results else None
+
+    # --- DUT plugin lists: what the host agents (adi-lg agent) posted ---
+
+    PAGE_SIZE = 200
+    MAX_ROWS = 2000
+
+    async def _dut_list(self, path: str, params: dict[str, str]) -> list[dict] | None:
+        """Every row of one DUT plugin list, read-only. None when the plugin is not there.
+
+        Raises when NetBox cannot answer or refuses the token, so the caller can
+        say "could not ask" instead of "nothing found". A good answer is kept
+        for the usual TTL.
+        """
+        if self._setup_error:
+            raise RuntimeError(self._setup_error)
+        key = (path, repr(sorted(params.items())))
+        cached = self._dut_cache.get(key)
+        now = time.monotonic()
+        if cached and now - cached[0] < self.ttl_seconds:
+            return cached[1]
+        rows: list[dict] | None = []
+        while len(rows) < self.MAX_ROWS:
+            resp = await self._get_client().get(
+                DUT_API + path,
+                params={**params, "limit": str(self.PAGE_SIZE), "offset": str(len(rows))},
+            )
+            if resp.status_code == 404:
+                rows = None
+                break
+            resp.raise_for_status()
+            body = resp.json()
+            page = body.get("results", [])
+            rows.extend(page)
+            if not page or len(rows) >= body.get("count", 0):
+                break
+        self._dut_cache[key] = (now, rows)
+        return rows
+
+    def _link(self, path: str) -> str:
+        return f"{self.public_url}{path}"
+
+    async def list_boards(self) -> list[dict] | None:
+        """The DUT plugin's boards: lifecycle state, whether managed, and the last apply."""
+        rows = await self._dut_list("/boards/", {})
+        if rows is None:
+            return None
+        return [
+            {
+                "name": _name(b.get("device")),
+                "state": b.get("state"),
+                "managed": bool(b.get("managed")),
+                "setup": (b.get("setup") or {}).get("slug"),
+                "exporter_host": _name(b.get("exporter_host")),
+                "apply_status": b.get("apply_status"),
+                "apply_message": b.get("apply_message") or None,
+                "applied_at": b.get("applied_at"),
+                "link": self._link(f"/plugins/dut/boards/{b.get('id')}/"),
+            }
+            for b in rows
+        ]
+
+    async def list_proposals(self, status: str = "open") -> list[dict] | None:
+        """Changes the host agents proposed to NetBox, in one status. Resolved in NetBox."""
+        rows = await self._dut_list("/proposals/", {"status": status})
+        if rows is None:
+            return None
+        return [
+            {
+                "board": p.get("board_name"),
+                "host": p.get("host") or None,
+                "kind": p.get("kind") or None,
+                "summary": p.get("summary") or None,
+                "found": p.get("found"),
+                "netbox": p.get("netbox"),
+                "applicable": bool(p.get("applicable")),
+                "status": p.get("status"),
+                "created": p.get("created"),
+                "link": self._link(f"/plugins/dut/proposals/{p.get('id')}/"),
+            }
+            for p in rows
+        ]
 
     async def _fetch_device(self, place_name: str) -> PlaceNetBoxResponse:
         client = self._get_client()

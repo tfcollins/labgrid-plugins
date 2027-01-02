@@ -155,17 +155,20 @@ class AgentRunner:
         self._current_task: asyncio.Task | None = None
         self._cancel_requested: set[int] = set()
         self._recording: set[int] = set()  # runs whose outcome is being written
+        self._stopping = False
 
     # --- Queue ---
 
     def start(self) -> None:
         if self._worker is None:
+            self._stopping = False
             self._worker = asyncio.create_task(self._work())
             logger.info("Agent runner started (model %s).", getattr(self.llm, "model", "?"))
 
     async def stop(self) -> None:
         worker, self._worker = self._worker, None
         if worker is not None:
+            self._stopping = True
             worker.cancel()
             try:
                 await worker
@@ -177,16 +180,19 @@ class AgentRunner:
             run_id = await self._queue.get()
             self._current_id = run_id
             self._current_task = asyncio.create_task(self.execute(run_id))
+            task = self._current_task
             try:
-                await asyncio.shield(self._current_task)
+                await asyncio.shield(task)
             except asyncio.CancelledError:
-                # A run an admin cancels ends normally, so this is the worker
-                # being stopped, also when the run finished in the same turn of
-                # the loop. Swallowing it would leave stop() waiting for ever.
-                if self._worker is None or self._being_cancelled():
-                    self._current_task.cancel()
-                    await asyncio.gather(self._current_task, return_exceptions=True)
+                if self._worker_stopping(task):
+                    # Swallowing this would leave stop() waiting for ever, also
+                    # when the run finished in this same turn of the loop.
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
                     raise
+                # Only the run was cancelled, before its first step: its own
+                # handler never ran, so the run is closed here.
+                await self._close_cancelled(run_id)
             except Exception:
                 logger.exception("agent run %s crashed outside execute()", run_id)
             finally:
@@ -195,10 +201,36 @@ class AgentRunner:
                 self._queue.task_done()
 
     @staticmethod
-    def _being_cancelled() -> bool:
-        cancelling = getattr(asyncio.current_task(), "cancelling", None)
-        # Python 3.10 cannot tell; there, a cancellation always stops the worker.
-        return cancelling is None or cancelling() > 0
+    def _worker_cancelling() -> bool | None:
+        """Whether the worker task itself was asked to stop; None where Python cannot tell."""
+        cancelling = getattr(asyncio.current_task(), "cancelling", None)  # Python 3.11+
+        return None if cancelling is None else cancelling() > 0
+
+    def _worker_stopping(self, run_task: asyncio.Task) -> bool:
+        if self._stopping:
+            return True
+        cancelling = self._worker_cancelling()
+        # Python 3.10: a cancellation that arrives while the run is still going
+        # can only be meant for the worker.
+        return (not run_task.done()) if cancelling is None else cancelling
+
+    async def _close_cancelled(self, run_id: int) -> None:
+        """Close a run whose task was cancelled before it could record that itself."""
+        by_admin = run_id in self._cancel_requested
+        try:
+            # A repeated cancel is not passed on while the run is still in
+            # _cancel_requested, so this write is not cut short by one.
+            await asyncio.shield(
+                self.store.finish_run(
+                    run_id,
+                    status="cancelled",
+                    error_message="cancelled by an admin"
+                    if by_admin
+                    else "stopped: the API is shutting down",
+                )
+            )
+        finally:
+            self._cancel_requested.discard(run_id)
 
     async def wait_idle(self) -> None:
         """Until every queued run has finished (for tests and orderly shutdown)."""
@@ -244,16 +276,7 @@ class AgentRunner:
         except asyncio.CancelledError:
             # Cancelled before the run had really begun: close it all the same.
             by_admin = run_id in self._cancel_requested
-            self._cancel_requested.discard(run_id)
-            await asyncio.shield(
-                self.store.finish_run(
-                    run_id,
-                    status="cancelled",
-                    error_message="cancelled by an admin"
-                    if by_admin
-                    else "stopped: the API is shutting down",
-                )
-            )
+            await self._close_cancelled(run_id)
             if by_admin:
                 return
             raise
@@ -325,6 +348,14 @@ class AgentRunner:
         if not self.ctx.client.connected:
             # An empty cache would make every place look deleted.
             raise _RunFailed("the coordinator is not connected; the task was not run")
+
+        netbox = self.ctx.netbox
+        if task.requires_netbox and (netbox is None or not netbox.is_configured):
+            # Nothing to read, so the model is not asked at all.
+            return (
+                "NetBox is not configured for this dashboard (LG_NETBOX_URL and "
+                "LG_NETBOX_TOKEN), so there are no reports to read. Nothing was checked."
+            )
 
         housekeeping = await self._housekeeping(run, task, state)
         opening = f"Run the task now. The current time is {time.time():.0f} (Unix seconds)."
@@ -562,26 +593,35 @@ class AgentRunner:
         except ActionUnavailable as e:
             # Nothing is known about the lab, so nothing is decided: the fix
             # goes back to waiting and can be approved again.
-            await self._back_to_pending(proposal_id)
-            await self.store.append_log(run.id, "action", {**entry, "not_applied": str(e)})
-            await self._finish(run, _RunState(), "failed", None, f"not applied: {e}")
+            await asyncio.shield(self._keep_waiting(run, proposal_id, entry, str(e)))
             raise ProposalUnavailable(f"not applied, still waiting: {e}") from e
         except (ActionRefused, ActionError) as e:
-            await self._close_unapplied(run, proposal, "stale", str(e), entry)
+            await asyncio.shield(self._close_unapplied(run, proposal, "stale", str(e), entry))
         except asyncio.CancelledError:
             # The request or the API was stopped while labgrid was being asked.
             await asyncio.shield(self._close_unapplied(run, proposal, "failed", INTERRUPTED, entry))
             raise
         except Exception as e:
             logger.exception("approved agent action %s failed", proposal.action)
-            await self._close_unapplied(run, proposal, "failed", f"{type(e).__name__}: {e}", entry)
-        else:
-            await self.store.set_proposal_status(
-                proposal_id, "applied", expect=("approved",), result=result
+            await asyncio.shield(
+                self._close_unapplied(run, proposal, "failed", f"{type(e).__name__}: {e}", entry)
             )
-            await self.store.append_log(run.id, "action", {**entry, "result": result})
-            self._queue.put_nowait(run.id)
+        else:
+            # The lab is changed; a request that ends now must not lose the record of it.
+            await asyncio.shield(self._record_applied(run, proposal_id, entry, result))
         return await self._proposal(proposal_id)
+
+    async def _record_applied(self, run: AgentRun, proposal_id: int, entry: dict, result: str):
+        await self.store.set_proposal_status(
+            proposal_id, "applied", expect=("approved",), result=result
+        )
+        await self.store.append_log(run.id, "action", {**entry, "result": result})
+        self._queue.put_nowait(run.id)
+
+    async def _keep_waiting(self, run: AgentRun, proposal_id: int, entry: dict, why: str):
+        await self._back_to_pending(proposal_id)
+        await self.store.append_log(run.id, "action", {**entry, "not_applied": why})
+        await self._finish(run, _RunState(), "failed", None, f"not applied: {why}")
 
     async def _back_to_pending(self, proposal_id: int) -> None:
         await self.store.set_proposal_status(

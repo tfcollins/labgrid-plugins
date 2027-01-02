@@ -199,6 +199,22 @@ describe("Agent page", () => {
     ).toBeGreaterThan(0);
   });
 
+  it("says so when a task can only report", async () => {
+    vi.mocked(agentApi.listTasks).mockResolvedValue([
+      {
+        ...tasks[1],
+        id: "netbox-reports",
+        title: "NetBox reports",
+        actions: [],
+        housekeeping: [],
+      },
+    ]);
+    renderPage();
+
+    const card = await screen.findByTestId("agent-task-netbox-reports");
+    expect(within(card).getByText("Nothing. This task only reports.")).toBeInTheDocument();
+  });
+
   it("keeps Run now available while only a verification run is active", async () => {
     vi.mocked(agentApi.listTasks).mockResolvedValue([
       // A finished run of its own, with a verification run still going: not busy.

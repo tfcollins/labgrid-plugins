@@ -308,3 +308,61 @@ def test_no_tool_can_change_the_lab():
     mutating = ("delete", "release", "acquire", "set_", "cancel", "add_", "prune", "remove")
     for name in TOOLS:
         assert not name.startswith(mutating), name
+
+
+# --- NetBox reports ---
+
+
+class FakeNetBox:
+    is_configured = True
+
+    def __init__(self, boards=None, proposals=None):
+        self.boards, self.proposals, self.asked = boards, proposals, []
+
+    async def list_boards(self):
+        if isinstance(self.boards, Exception):
+            raise self.boards
+        return self.boards
+
+    async def list_proposals(self, status):
+        self.asked.append(status)
+        return self.proposals
+
+
+@pytest.mark.asyncio
+async def test_netbox_boards_adds_whether_each_board_has_a_place(ctx):
+    ctx.netbox = FakeNetBox(
+        boards=[
+            {"name": "tron", "managed": True, "apply_status": "in_sync"},
+            {"name": "ghost", "managed": True, "apply_status": "failed"},
+        ]
+    )
+    answer = await _call(ctx, "netbox_boards")
+    assert answer["configured"] is True
+    by_name = {b["name"]: b for b in answer["boards"]}
+    assert by_name["tron"]["has_place"] is True
+    assert by_name["ghost"]["has_place"] is False
+    # "spare" is a place NetBox has no board for.
+    assert answer["places_without_a_board"] == ["spare"]
+
+
+@pytest.mark.asyncio
+async def test_netbox_proposals_default_to_the_open_ones(ctx):
+    ctx.netbox = FakeNetBox(proposals=[{"board": "tron", "status": "open"}])
+    answer = await _call(ctx, "netbox_proposals")
+    assert answer["proposals"] == [{"board": "tron", "status": "open"}]
+    assert ctx.netbox.asked == ["open"]
+    await _call(ctx, "netbox_proposals", {"status": "stale"})
+    assert ctx.netbox.asked == ["open", "stale"]
+    assert "error" in await _call(ctx, "netbox_proposals", {"status": "everything"})
+
+
+@pytest.mark.asyncio
+async def test_netbox_tools_say_plainly_what_is_missing(ctx):
+    assert await _call(ctx, "netbox_boards") == {"configured": False}
+    assert await _call(ctx, "netbox_proposals") == {"configured": False}
+    ctx.netbox = FakeNetBox(boards=None, proposals=None)
+    assert (await _call(ctx, "netbox_boards"))["plugin_installed"] is False
+    assert (await _call(ctx, "netbox_proposals"))["plugin_installed"] is False
+    ctx.netbox = FakeNetBox(boards=RuntimeError("403 Forbidden"))
+    assert "403" in (await _call(ctx, "netbox_boards"))["error"]

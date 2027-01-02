@@ -886,3 +886,21 @@ async def test_nothing_is_deleted_as_unused_while_no_exporter_is_connected(ctx):
             ctx, "delete_place_match", {"place": "p", "pattern": "exp1/g1/*"}, actor="ann"
         )
     assert "p" in ctx.client.places
+
+
+@pytest.mark.asyncio
+async def test_a_release_labgrid_does_not_answer_is_reported_as_unknown(ctx, monkeypatch):
+    monkeypatch.setattr("app.places.release.RELEASE_TIMEOUT", 0.05)
+    ctx.client.places["p"] = PlaceModel(name="p", acquired="bob/bob", acquired_at=5000.25)
+
+    async def hang(name, fromuser=None):
+        await asyncio.sleep(30)
+
+    ctx.client.release_place = hang
+    with pytest.raises(RuntimeError, match="may or may not"):
+        await run_action(
+            ctx,
+            "release_place",
+            {"place": "p", "holder": "bob/bob", "acquired_at": 5000.25},
+            actor="ann",
+        )

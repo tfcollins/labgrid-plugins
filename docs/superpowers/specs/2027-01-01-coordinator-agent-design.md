@@ -221,3 +221,20 @@ Not changed, on purpose:
   existing startup reconcile. Two API instances on one coordinator are not supported by
   the dashboard in general.
 - The proposals list shows the newest 200 per filter; the tab count is exact.
+
+## PR B as built: the `netbox-reports` task
+
+- `NetBoxClient.list_boards()` / `list_proposals(status)`: read-only, every page, reduced to
+  the fields the model needs plus a link to the NetBox page (`public_url`). `None` when the
+  DUT plugin is not installed (404); any other failure raises, so the tool answers with an
+  error instead of "nothing found". Answers are cached for the client's TTL.
+- Tools `netbox_boards` (adds `has_place` per board and `places_without_a_board`) and
+  `netbox_proposals` (default status `open`).
+- Task `netbox-reports`, 06:30 UTC, `requires_netbox`: without NetBox the run succeeds at
+  once with a summary saying so and the model is not called. It has no actions and no
+  `propose_fix` tool.
+- Also in this PR, from the third review of PR A (approved with nits): a cancel before a
+  run's first step closes the run and keeps the worker (also on Python 3.10, where the
+  worker could die); the records written after an approved change are protected from a
+  cancelled request; a release labgrid does not answer is reported as "may or may not
+  still go through".

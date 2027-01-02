@@ -20,6 +20,13 @@ logger = logging.getLogger(__name__)
 RELEASE_TIMEOUT = 30.0
 
 
+class ReleaseNotAnswered(RuntimeError):
+    """labgrid did not answer a release in time and the place is still held.
+
+    The request may still be handled later, so the hold may yet end.
+    """
+
+
 def is_api_identity(holder: str | None, api_name: str) -> bool:
     """True when labgrid's holder string is this API's own gRPC session.
 
@@ -98,7 +105,7 @@ async def release_hold_locked(
         after = client.get_place(name)
         if after is None or _holds(after, holder):
             if isinstance(e, asyncio.TimeoutError):
-                raise RuntimeError(f"labgrid did not answer within {limit:.0f}s") from e
+                raise ReleaseNotAnswered(f"labgrid did not answer within {limit:.0f}s") from e
             raise
         logger.warning("Release of '%s' reported %r, but the place is released", name, e)
     else:
