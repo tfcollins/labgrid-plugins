@@ -444,6 +444,25 @@ class BoardHealthStore:
             await conn.commit()
         return await self.get_run(run_id)
 
+    async def prune_runs(self, *, before: float) -> int:
+        """Delete finished runs started before *before*; returns how many.
+
+        The newest run of each place is kept whatever its age: it is what the
+        Board Status tab shows for that place.
+        """
+        async with aiosqlite.connect(self.db_path) as conn:
+            cur = await conn.execute(
+                """
+                DELETE FROM board_health_runs
+                WHERE started_at < ?
+                  AND status NOT IN ('pending', 'running')
+                  AND id NOT IN (SELECT MAX(id) FROM board_health_runs GROUP BY place_name)
+                """,
+                (before,),
+            )
+            await conn.commit()
+            return cur.rowcount
+
     async def get_run(self, run_id: int) -> HealthCheckRun | None:
         async with aiosqlite.connect(self.db_path) as conn:
             cur = await conn.execute(

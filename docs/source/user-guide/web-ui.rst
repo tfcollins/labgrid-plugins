@@ -19,9 +19,16 @@ Real-time monitoring of lab coordinators, live places and reservations, and user
 
       Local accounts, GitHub OAuth integration, session management, and admin privileges.
 
+   .. grid-item-card:: Lab Agent
+      :link: coordinator-agent
+      :link-type: doc
+
+      A local model that checks the lab's configuration daily, cleans up leftovers, and proposes fixes for an admin to approve.
+
 .. toctree::
    :maxdepth: 2
    :hidden:
 
    web-dashboard
    web-ui-auth
+   coordinator-agent

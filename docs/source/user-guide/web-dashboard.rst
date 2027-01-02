@@ -239,6 +239,13 @@ event marks the node failed. The exporter installer reports ``exporter_ready``
 at 100% after the service is active and its resources appear on the coordinator. Reinstalling a node starts a new attempt on the
 same row. The page refreshes every 10 seconds.
 
+Lab Agent Page
+--------------
+
+``/agent`` (admins only, from the account menu) shows the optional lab agent: tasks that a
+local model runs daily or on demand to find configuration problems and clean up leftovers,
+the fixes it proposes for approval, and a log of every run. See :doc:`coordinator-agent`.
+
 Exporter Detail
 ----------------
 

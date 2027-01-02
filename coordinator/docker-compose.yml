@@ -41,6 +41,15 @@ services:
       - LG_RECOVERY_UPLOAD_DIR
       - LG_RECOVERY_UPLOAD_MAX_BYTES
       - LG_RECOVERY_RELEASE_CACHE_DIR
+      - LG_AGENT_LLM_URL
+      - LG_AGENT_LLM_MODEL
+      - LG_AGENT_LLM_API_KEY
+      - LG_AGENT_LLM_TIMEOUT_SECONDS
+      - LG_AGENT_MAX_STEPS
+      - LG_AGENT_RUN_TIMEOUT_SECONDS
+      - LG_AGENT_RUN_RETENTION_DAYS
+      - LG_EVENT_RETENTION_DAYS
+      - LG_HEALTH_RUN_RETENTION_DAYS
     volumes:
       - api-data:/data
       - ~/.ssh:/etc/ssh-host-keys:ro

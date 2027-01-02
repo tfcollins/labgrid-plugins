@@ -29,6 +29,10 @@ logger = logging.getLogger(__name__)
 _HEADER_PREFIX = re.compile(r"^(?:authorization:\s*)?(?:bearer|token)(?:\s+|$)", re.IGNORECASE)
 
 
+# REST root of the netbox-dut plugin (boards, proposals, the host agents' reports).
+DUT_API = "/api/plugins/dut"
+
+
 def auth_header(raw_token: str) -> str:
     """The Authorization header value for a token as pasted (prefix and quotes dropped)."""
     token = _HEADER_PREFIX.sub("", raw_token.strip().strip("\"'").strip())
@@ -175,6 +179,22 @@ class NetBoxClient:
             return PlaceNetBoxResponse(configured=True, error=_describe(e))
         self._cache[place_name] = (now, res)
         return res
+
+    async def get_board(self, name: str) -> dict | None:
+        """The DUT plugin's board record for the device called *name*, uncached.
+
+        None when NetBox has no such board or does not have the plugin. Raises
+        when NetBox cannot be asked, so a caller that must know whether a board
+        is managed can refuse instead of guessing.
+        """
+        if self._setup_error:
+            raise RuntimeError(self._setup_error)
+        resp = await self._get_client().get(DUT_API + "/boards/", params={"device": name})
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        results = resp.json().get("results", [])
+        return results[0] if results else None
 
     async def _fetch_device(self, place_name: str) -> PlaceNetBoxResponse:
         client = self._get_client()

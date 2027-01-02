@@ -302,3 +302,49 @@ async def test_an_unreadable_ca_bundle_is_reported_not_raised(tmp_path):
     assert res.configured is True
     assert res.matched is False
     assert "cannot load NetBox CA bundle" in res.error
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_board_returns_the_dut_plugin_record():
+    route = respx.get("http://netbox.mock/api/plugins/dut/boards/").mock(
+        return_value=httpx.Response(
+            200, json={"count": 1, "results": [{"id": 3, "managed": True, "state": "active"}]}
+        )
+    )
+    client = NetBoxClient(url="http://netbox.mock", token="t")
+    board = await client.get_board("tron")
+    await client.close()
+    assert board == {"id": 3, "managed": True, "state": "active"}
+    assert route.calls[0].request.url.params["device"] == "tron"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_board_is_none_without_a_record_or_without_the_plugin():
+    client = NetBoxClient(url="http://netbox.mock", token="t")
+    respx.get("http://netbox.mock/api/plugins/dut/boards/").mock(
+        return_value=httpx.Response(200, json={"count": 0, "results": []})
+    )
+    assert await client.get_board("tron") is None
+    respx.get("http://netbox.mock/api/plugins/dut/boards/").mock(
+        return_value=httpx.Response(404, json={"detail": "Not found."})
+    )
+    assert await client.get_board("tron") is None
+    await client.close()
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_board_raises_when_netbox_cannot_answer():
+    # The caller must be able to tell "not managed" from "could not ask".
+    client = NetBoxClient(url="http://netbox.mock", token="t")
+    respx.get("http://netbox.mock/api/plugins/dut/boards/").mock(return_value=httpx.Response(500))
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.get_board("tron")
+    respx.get("http://netbox.mock/api/plugins/dut/boards/").mock(
+        side_effect=httpx.ConnectError("down")
+    )
+    with pytest.raises(httpx.ConnectError):
+        await client.get_board("tron")
+    await client.close()

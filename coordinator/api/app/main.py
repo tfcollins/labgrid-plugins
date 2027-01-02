@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .agent.setup import start_agent, stop_agent
 from .auth.store import AuthStore
 from .board_health.runner import HealthCheckRunner
 from .board_health.scheduler import HealthCheckScheduler
@@ -15,6 +16,7 @@ from .grpc_client import CoordinatorClient
 from .recorder import Recorder
 from .recovery_upload_limit import RecoveryUploadLimitMiddleware
 from .routers import (
+    agent,
     auth,
     board_health,
     catalog,
@@ -203,7 +205,10 @@ async def lifespan(app: FastAPI):
     place_hold_enforcer.start()
     app.state.place_hold_enforcer = place_hold_enforcer
 
+    await start_agent(app.state, settings)
+
     yield
+    await stop_agent(app.state)
     await place_hold_enforcer.stop()
     await board_health_scheduler.stop()
     retention_task.cancel()
@@ -233,6 +238,7 @@ app.add_middleware(
 app.add_middleware(RecoveryUploadLimitMiddleware)
 
 app.include_router(health.router, prefix="/api")
+app.include_router(agent.router, prefix="/api")
 app.include_router(board_health.router, prefix="/api")
 app.include_router(catalog.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")

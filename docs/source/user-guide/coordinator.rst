@@ -117,6 +117,34 @@ The endpoint returns ``503`` while ``LG_DEPLOYMENT_TOKEN`` is unset and
 ``401`` for a missing or wrong token. Event history is kept in the API's
 SQLite database alongside the place/resource history.
 
+.. _coordinator-agent-env:
+
+Lab agent
+~~~~~~~~~
+
+Set ``LG_AGENT_LLM_URL`` and ``LG_AGENT_LLM_MODEL`` in ``coordinator/.env`` to an
+OpenAI-compatible endpoint with tool calling, and admins get a **Lab agent** page: scheduled
+and on-demand tasks that check the lab's configuration and clean up leftovers, with every
+risky fix waiting for approval. It is off while either value is unset, and every task starts
+switched off.
+
+.. code-block:: bash
+
+   # coordinator/.env
+   LG_AGENT_LLM_URL=http://llm.example.lan:8000/v1
+   LG_AGENT_LLM_MODEL=<a model the endpoint lists under /v1/models>
+
+   # Optional
+   LG_AGENT_LLM_API_KEY=
+   LG_AGENT_LLM_TIMEOUT_SECONDS=120
+   LG_AGENT_MAX_STEPS=30
+   LG_AGENT_RUN_TIMEOUT_SECONDS=900
+   LG_AGENT_RUN_RETENTION_DAYS=30   # what the cleanup task prunes; 0 keeps everything
+   LG_EVENT_RETENTION_DAYS=0
+   LG_HEALTH_RUN_RETENTION_DAYS=0
+
+See :doc:`coordinator-agent` for the tasks, what the agent may change, and its log.
+
 .. _coordinator-netbox:
 
 NetBox on the place page
