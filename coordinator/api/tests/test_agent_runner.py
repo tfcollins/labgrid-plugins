@@ -15,7 +15,7 @@ from app.agent.runner import AgentRunner, ProposalStateError, ProposalUnavailabl
 from app.agent.store import AgentStore
 from app.agent.tasks import TASKS, default_crons
 from app.board_health.store import BoardHealthStore
-from app.models import PlaceModel
+from app.models import PlaceModel, ResourceModel
 from app.places.hold_limits import PlaceHoldLimitStore
 from app.places.store import PlaceAcquisitionStore
 from app.recorder import Recorder
@@ -27,7 +27,10 @@ class FakeClient:
     def __init__(self):
         self.connected = True
         self.places: dict[str, PlaceModel] = {}
-        self.resources = []
+        # An unrelated exporter is connected: the lab is not empty.
+        self.resources = [
+            ResourceModel(exporter="other", group="x", cls="NetworkService", name="ns", avail=True)
+        ]
 
     def get_places(self):
         return [p.model_copy(deep=True) for p in self.places.values()]
@@ -487,6 +490,52 @@ async def test_a_fix_is_stored_and_compared_as_validated_not_as_typed(env):
 
 
 @pytest.mark.asyncio
+async def test_an_ignored_release_stays_ignored_when_the_model_drops_digits(env):
+    env.ctx.client.places["p"] = PlaceModel(
+        name="p", acquired="bob/bob", acquired_at=1767225600.123456
+    )
+    args = {"place": "p", "holder": "bob/bob", "acquired_at": 1767225600.123456}
+    runner = env.make(propose("release_place", args), say("done"))
+    await env.run(runner)
+    [proposal] = await env.store.list_proposals()
+    await runner.ignore(proposal.id, user="ann")
+
+    runner = env.make(
+        propose("release_place", {**args, "acquired_at": 1767225600.1234}),
+        propose("release_place", {**args, "acquired_at": 1767225600.123}),
+        say("done"),
+    )
+    await env.run(runner)
+    assert len(await env.store.list_proposals()) == 1
+    for i in (1, 2):
+        answer = json.loads(env.llm.calls[i]["messages"][-1]["content"])
+        assert answer["status"] == "ignored by an admin"
+
+
+@pytest.mark.asyncio
+async def test_an_ignored_tag_fix_stays_ignored_when_padded_with_no_ops(env):
+    env.ctx.client.places["p"] = PlaceModel(name="p", tags={"keep": "1"})
+    runner = env.make(
+        propose("set_place_tags", {"place": "p", "set": {"carrier": "zcu102"}}), say("done")
+    )
+    await env.run(runner)
+    [proposal] = await env.store.list_proposals()
+    await runner.ignore(proposal.id, user="ann")
+
+    runner = env.make(
+        propose(
+            "set_place_tags",
+            {"place": "p", "set": {"carrier": "zcu102"}, "remove": ["not-a-tag"]},
+        ),
+        propose("set_place_tags", {"place": "p", "set": {"keep": "1", "carrier": "zcu102"}}),
+        say("done"),
+    )
+    await env.run(runner)
+    assert len(await env.store.list_proposals()) == 1
+    assert env.ctx.client.places["p"].tags == {"keep": "1"}
+
+
+@pytest.mark.asyncio
 async def test_a_run_cannot_flood_the_admin_with_proposals(env):
     for i in range(30):
         env.ctx.client.places[f"p{i}"] = PlaceModel(name=f"p{i}")
@@ -697,6 +746,22 @@ async def test_an_interrupted_approval_is_closed_as_failed_not_left_open(env):
 
 
 @pytest.mark.asyncio
+async def test_an_approval_the_coordinator_never_answers_is_closed_as_failed(env, monkeypatch):
+    monkeypatch.setattr("app.agent.actions.APPLY_TIMEOUT", 0.05)
+    env.ctx.client.places["old"] = PlaceModel(name="old")
+    proposal = await _pending(env)
+    runner = env.make()
+
+    async def hang(name):
+        await asyncio.sleep(30)
+
+    env.ctx.client.delete_place = hang
+    done = await asyncio.wait_for(runner.approve(proposal.id, user="ann"), 5)
+    assert done.status == "failed"
+    assert "may or may not have been applied" in done.result
+
+
+@pytest.mark.asyncio
 async def test_ignore_and_reset(env):
     env.ctx.client.places["old"] = PlaceModel(name="old")
     proposal = await _pending(env)
@@ -829,6 +894,52 @@ async def test_a_second_cancel_while_the_first_is_recorded_does_not_leave_the_ru
     env.store.append_log = real_append
     assert (await env.store.get_run(first.id)).status == "cancelled"
     assert not await env.store.has_active_run("labgrid-config")
+
+
+@pytest.mark.parametrize("where", ["get_run", "start_run"])
+@pytest.mark.asyncio
+async def test_a_cancel_at_the_very_start_of_a_run_does_not_leave_it_open(env, where):
+    runner = env.make(say("fine"))
+    real = getattr(env.store, where)
+    inside, gate = asyncio.Event(), asyncio.Event()
+    armed = {"on": True}
+
+    async def slow(run_id, **kw):
+        result = await real(run_id, **kw)
+        if armed["on"] and asyncio.current_task() is runner._current_task:
+            armed["on"] = False
+            inside.set()
+            await gate.wait()
+        return result
+
+    setattr(env.store, where, slow)
+    runner.start()
+    run = await runner.enqueue("labgrid-config", trigger="manual", triggered_by="ann")
+    await asyncio.wait_for(inside.wait(), 5)
+    assert await runner.cancel(run.id) is True
+    gate.set()
+    await asyncio.wait_for(runner.wait_idle(), 5)
+    setattr(env.store, where, real)
+    assert (await env.store.get_run(run.id)).status == "cancelled"
+    assert not await env.store.has_active_run("labgrid-config")
+    assert runner._cancel_requested == set()
+
+
+@pytest.mark.asyncio
+async def test_stopping_the_worker_as_a_run_finishes_does_not_hang(env):
+    runner = env.make(say("fine"))
+    runner.start()
+    await runner.enqueue("labgrid-config", trigger="manual", triggered_by="ann")
+    for _ in range(200):
+        await asyncio.sleep(0)
+        if runner._current_task is not None:
+            break
+    worker = runner._worker
+    # The worker's cancel arrives in the loop turn in which the run's task completes.
+    runner._current_task.add_done_callback(lambda _t: worker.cancel())
+    done, _pending_tasks = await asyncio.wait({worker}, timeout=2)
+    assert done, "the worker swallowed its own cancellation; stop() would wait for ever"
+    runner._worker = None
 
 
 @pytest.mark.asyncio

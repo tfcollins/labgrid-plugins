@@ -62,6 +62,7 @@ const tasks: AgentTask[] = [
     ],
     housekeeping: [],
     last_run: run,
+    active: false,
   },
   {
     id: "cleanup",
@@ -80,6 +81,7 @@ const tasks: AgentTask[] = [
     ],
     housekeeping: ["prune_events"],
     last_run: null,
+    active: false,
   },
 ];
 
@@ -199,8 +201,10 @@ describe("Agent page", () => {
 
   it("keeps Run now available while only a verification run is active", async () => {
     vi.mocked(agentApi.listTasks).mockResolvedValue([
-      { ...tasks[0], last_run: { ...run, status: "running", trigger: "approval" } },
-      { ...tasks[1], last_run: { ...run, task_id: "cleanup", status: "running" } },
+      // A finished run of its own, with a verification run still going: not busy.
+      { ...tasks[0], active: false },
+      // A run of its own queued behind something else: busy, whatever ran last.
+      { ...tasks[1], active: true, last_run: { ...run, task_id: "cleanup" } },
     ]);
     renderPage();
 

@@ -8,6 +8,7 @@ may run unattended in the cleanup task; ``approval`` actions wait for an admin.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -18,7 +19,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, StringConstraints, ValidationError
 
-from ..places.release import is_api_identity, release_hold, release_hold_locked
+from ..places.release import is_api_identity, release_hold_locked
 from .context import AgentContext, match_pattern, matched_resources
 
 logger = logging.getLogger(__name__)
@@ -26,6 +27,8 @@ logger = logging.getLogger(__name__)
 DAY = 86400.0
 # Longer than any acquire through the API can stay unanswered.
 FRESH_RECORD_SECONDS = 900.0
+# No coordinator request of an action may hold an approval for longer than this.
+APPLY_TIMEOUT = 60.0
 # A recovery upload is deleted when its request ends and a recovery times out
 # after 30 minutes, so a file this old was left behind by a crash.
 STALE_UPLOAD_SECONDS = DAY
@@ -47,6 +50,10 @@ class ActionUnavailable(ActionRefused):
     Unlike a plain refusal this says nothing about the lab: the same action
     may well apply once the coordinator or NetBox answers again.
     """
+
+
+class ActionTimedOut(RuntimeError):
+    """The coordinator did not answer; whether the change was made is unknown."""
 
 
 class _Args(BaseModel):
@@ -97,6 +104,9 @@ class Action:
     title: Callable[[Any], str]
     check: Callable[[AgentContext, Any], Awaitable[None]]
     apply: Callable[[AgentContext, Any], Awaitable[str]]
+    # The arguments reduced to the change they make right now, so that two
+    # spellings of one fix are stored, compared and ignored as one. Awaits nothing.
+    canonical: Callable[[AgentContext, Any], Any] | None = None
 
     def schema(self) -> dict:
         schema = self.args_model.model_json_schema()
@@ -130,6 +140,29 @@ def _live_place(ctx: AgentContext, name: str):
     """
     _require_connected(ctx)
     return ctx.client.get_place(name)
+
+
+def _live_resources(ctx: AgentContext) -> list:
+    """Every resource the coordinator knows, for deciding that something matches nothing.
+
+    Just after a coordinator restart no exporter has registered yet and every
+    match of every place selects nothing. That says nothing about the matches.
+    """
+    _require_connected(ctx)
+    resources = ctx.client.get_resources()
+    if not resources:
+        raise ActionUnavailable(
+            "the coordinator reports no resources at all; exporters may still be "
+            "reconnecting, so 'matches nothing' cannot be told apart from that"
+        )
+    return resources
+
+
+def _refuse_if_reserved(place) -> None:
+    if place.reservation:
+        raise ActionRefused(
+            f"'{place.name}' is allocated to reservation {place.reservation}; it is left alone"
+        )
 
 
 def _require_place(ctx: AgentContext, name: str):
@@ -482,7 +515,8 @@ def _dead_match(ctx: AgentContext, args: MatchArgs):
         raise ActionRefused(
             f"'{args.place}' is acquired by {place.acquired}; its matches are left alone"
         )
-    hits = matched_resources(ctx.client.get_resources(), match)
+    _refuse_if_reserved(place)
+    hits = matched_resources(_live_resources(ctx), match)
     if hits:
         raise ActionRefused(
             f"'{args.pattern}' currently matches {_plural(len(hits), 'resource')}; it is in use"
@@ -522,8 +556,8 @@ _register(
 
 
 def _tag_changes(place, args: TagArgs) -> tuple[dict[str, str], list[str]]:
-    to_set = {k: v for k, v in args.set.items() if place.tags.get(k) != v}
-    to_remove = [k for k in args.remove if k in place.tags and k not in args.set]
+    to_set = {k: v for k, v in sorted(args.set.items()) if place.tags.get(k) != v}
+    to_remove = sorted({k for k in args.remove if k in place.tags and k not in args.set})
     return to_set, to_remove
 
 
@@ -548,6 +582,11 @@ async def _apply_tags(ctx: AgentContext, args: TagArgs) -> str:
     return f"tags of '{args.place}': " + ", ".join(parts)
 
 
+def _canonical_tags(ctx: AgentContext, args: TagArgs) -> TagArgs:
+    to_set, to_remove = _needed_tag_changes(ctx, args)
+    return TagArgs(place=args.place, set=to_set, remove=to_remove)
+
+
 def _tags_title(a: TagArgs) -> str:
     parts = [f"{k}={v}" for k, v in a.set.items()] + [f"-{k}" for k in a.remove]
     return f"Change tags of '{a.place}': " + ", ".join(parts)
@@ -563,6 +602,7 @@ _register(
         title=_tags_title,
         check=_check_tags,
         apply=_apply_tags,
+        canonical=_canonical_tags,
     )
 )
 
@@ -572,7 +612,13 @@ _register(
 
 async def _check_reservation(ctx: AgentContext, args: ReservationArgs) -> None:
     _require_connected(ctx)
-    for reservation in await ctx.client.get_reservations():
+    try:
+        reservations = await ctx.client.get_reservations()
+    except Exception as e:
+        raise ActionUnavailable(
+            f"the coordinator could not list its reservations ({type(e).__name__}: {e})"
+        ) from e
+    for reservation in reservations:
         if reservation.token == args.token:
             if reservation.state != args.state:
                 raise ActionRefused(
@@ -622,17 +668,26 @@ async def _check_release(ctx: AgentContext, args: ReleaseArgs) -> None:
 
 
 async def _apply_release(ctx: AgentContext, args: ReleaseArgs) -> str:
-    place = _proposed_hold(ctx, args)
-    released = await release_hold(
-        ctx.client,
-        ctx.place_store,
-        args.place,
-        holder=args.holder,
-        acquired_at=place.acquired_at,
-    )
+    async with ctx.place_store.lock(args.place):
+        # Read after the wait for the lock, connection included: what was true
+        # before it says nothing about the hold now.
+        place = _proposed_hold(ctx, args)
+        released = await release_hold_locked(
+            ctx.client,
+            ctx.place_store,
+            args.place,
+            holder=args.holder,
+            acquired_at=place.acquired_at,
+        )
     if not released:
         raise ActionRefused(f"the hold on '{args.place}' ended before it was released")
     return f"released '{args.place}' from {args.holder}"
+
+
+def _canonical_release(ctx: AgentContext, args: ReleaseArgs) -> ReleaseArgs:
+    # The hold's own time, not the model's copy of it, which may have lost digits.
+    place = _proposed_hold(ctx, args)
+    return ReleaseArgs(place=args.place, holder=args.holder, acquired_at=place.acquired_at)
 
 
 _register(
@@ -645,6 +700,7 @@ _register(
         title=lambda a: f"Release '{a.place}' from {a.holder}",
         check=_check_release,
         apply=_apply_release,
+        canonical=_canonical_release,
     )
 )
 
@@ -657,7 +713,8 @@ def _require_unused(ctx: AgentContext, args: PlaceArgs) -> None:
     place = _require_place(ctx, args.place)
     if place.acquired:
         raise ActionRefused(f"'{args.place}' is acquired by {place.acquired}")
-    resources = ctx.client.get_resources()
+    _refuse_if_reserved(place)
+    resources = _live_resources(ctx) if place.matches else []
     hits = sum(len(matched_resources(resources, m)) for m in place.matches)
     if hits:
         raise ActionRefused(f"'{args.place}' still matches {_plural(hits, 'resource')}")
@@ -710,20 +767,53 @@ def parse_action(name: str, raw_args: dict) -> tuple[Action, Any]:
     return action, args
 
 
+async def _checked(ctx: AgentContext, action: Action, args: Any) -> None:
+    """Run the action's check; anything but a verdict means it could not be checked."""
+    _require_connected(ctx)
+    try:
+        await asyncio.wait_for(action.check(ctx, args), APPLY_TIMEOUT)
+    except (ActionRefused, ActionError):
+        raise
+    except asyncio.TimeoutError as e:
+        raise ActionUnavailable(
+            f"checking took longer than {APPLY_TIMEOUT:.0f}s; the coordinator is not answering"
+        ) from e
+    except Exception as e:
+        logger.warning("check of agent action %s failed: %r", action.name, e)
+        raise ActionUnavailable(f"could not be checked ({type(e).__name__}: {e})") from e
+
+
 async def check_action(ctx: AgentContext, name: str, raw_args: dict) -> str:
     """Validate a proposed action without running it; returns its one-line title."""
     action, args = parse_action(name, raw_args)
-    _require_connected(ctx)
-    await action.check(ctx, args)
+    await _checked(ctx, action, args)
     return action.title(args)
+
+
+async def prepare_action(ctx: AgentContext, name: str, raw_args: dict) -> tuple[str, dict]:
+    """Check a proposed action and give it the form it is stored in.
+
+    Returns its title and arguments reduced to the change they make, so that a
+    fix is recognised again however the model words it next time.
+    """
+    action, args = parse_action(name, raw_args)
+    await _checked(ctx, action, args)
+    if action.canonical is not None:
+        args = action.canonical(ctx, args)
+    return action.title(args), args.model_dump(mode="json")
 
 
 async def run_action(ctx: AgentContext, name: str, raw_args: dict, *, actor: str) -> str:
     """Check and apply one action. Returns what was done; raises when refused."""
     action, args = parse_action(name, raw_args)
-    _require_connected(ctx)
-    await action.check(ctx, args)
-    result = await action.apply(ctx, args)
+    await _checked(ctx, action, args)
+    try:
+        result = await asyncio.wait_for(action.apply(ctx, args), APPLY_TIMEOUT)
+    except asyncio.TimeoutError as e:
+        raise ActionTimedOut(
+            f"the coordinator did not answer within {APPLY_TIMEOUT:.0f}s; the change may or "
+            "may not have been applied, check the lab"
+        ) from e
     logger.warning("Agent action %s applied for %s: %s", name, actor, result)
     await ctx.recorder.record_event(
         "agent_action_applied",

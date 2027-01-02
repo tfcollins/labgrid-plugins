@@ -16,6 +16,7 @@ from app.agent.actions import (
     ActionRefused,
     ActionUnavailable,
     check_action,
+    prepare_action,
     run_action,
 )
 from app.agent.context import AgentContext
@@ -37,8 +38,12 @@ class FakeClient:
     def __init__(self):
         self.connected = True
         self.places: dict[str, PlaceModel] = {}
-        self.resources: list[ResourceModel] = []
+        # An unrelated exporter is connected: the lab is not empty.
+        self.resources: list[ResourceModel] = [
+            ResourceModel(exporter="other", group="x", cls="NetworkService", name="ns", avail=True)
+        ]
         self.reservations: list[ReservationModel] = []
+        self.released: list[tuple[str, str | None]] = []
 
     def get_places(self):
         return [p.model_copy(deep=True) for p in self.places.values()]
@@ -54,6 +59,7 @@ class FakeClient:
         return list(self.reservations)
 
     async def release_place(self, name, fromuser=None):
+        self.released.append((name, fromuser))
         place = self.places.get(name)
         if place is None or (fromuser and place.acquired != fromuser):
             return
@@ -776,4 +782,107 @@ async def test_not_being_able_to_check_is_told_apart_from_a_changed_situation(ct
     ctx.client.connected = False
     with pytest.raises(ActionUnavailable, match="not connected"):
         await run_action(ctx, "delete_place", {"place": "p"}, actor="ann")
+    assert "p" in ctx.client.places
+
+
+# --- Second review round ---
+
+
+@pytest.mark.asyncio
+async def test_a_release_is_stored_with_the_holds_own_acquire_time(ctx):
+    # A model that drops digits of the time must not produce a "new" fix.
+    ctx.client.places["p"] = PlaceModel(name="p", acquired="bob/bob", acquired_at=1767225600.123456)
+    stored = set()
+    for typed in (1767225600.123456, 1767225600.1234, 1767225600.123):
+        _title, args = await prepare_action(
+            ctx, "release_place", {"place": "p", "holder": "bob/bob", "acquired_at": typed}
+        )
+        stored.add(args["acquired_at"])
+    assert stored == {1767225600.123456}
+
+
+@pytest.mark.asyncio
+async def test_a_tag_fix_is_stored_as_the_change_it_makes(ctx):
+    ctx.client.places["p"] = PlaceModel(name="p", tags={"keep": "1", "old": "x", "older": "y"})
+    plain = await prepare_action(
+        ctx, "set_place_tags", {"place": "p", "set": {"carrier": "zcu102"}, "remove": ["old"]}
+    )
+    padded = await prepare_action(
+        ctx,
+        "set_place_tags",
+        {
+            "place": "p",
+            "set": {"keep": "1", "carrier": "zcu102"},
+            "remove": ["not-a-tag", "old"],
+        },
+    )
+    assert plain == padded
+    assert plain[1] == {"place": "p", "set": {"carrier": "zcu102"}, "remove": ["old"]}
+    _t, a = await prepare_action(ctx, "set_place_tags", {"place": "p", "remove": ["older", "old"]})
+    _t, b = await prepare_action(ctx, "set_place_tags", {"place": "p", "remove": ["old", "older"]})
+    assert a == b
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_while_a_release_waits_for_the_place_lock_sends_nothing(ctx):
+    ctx.client.places["p"] = PlaceModel(name="p", acquired="bob/bob", acquired_at=5000.25)
+    args = {"place": "p", "holder": "bob/bob", "acquired_at": 5000.25}
+    lock = ctx.place_store.lock("p")
+    await lock.acquire()
+    task = asyncio.create_task(run_action(ctx, "release_place", args, actor="ann"))
+    await asyncio.sleep(0.05)
+    ctx.client.connected = False  # the cache is now stale: the hold may have changed
+    lock.release()
+    with pytest.raises(ActionUnavailable, match="not connected"):
+        await task
+    assert ctx.client.released == []
+    assert ctx.client.places["p"].acquired == "bob/bob"
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_that_never_answers_does_not_hold_an_action_for_ever(ctx, monkeypatch):
+    monkeypatch.setattr("app.agent.actions.APPLY_TIMEOUT", 0.05)
+    ctx.client.places["p"] = PlaceModel(name="p")
+
+    async def hang(name):
+        await asyncio.sleep(30)
+
+    ctx.client.delete_place = hang
+    with pytest.raises(RuntimeError, match="may or may not have been applied"):
+        await run_action(ctx, "delete_place", {"place": "p"}, actor="ann")
+
+
+@pytest.mark.asyncio
+async def test_a_coordinator_error_while_checking_is_cannot_check_not_a_crash(ctx):
+    async def broken():
+        raise RuntimeError("stream closed")
+
+    ctx.client.get_reservations = broken
+    with pytest.raises(ActionUnavailable, match="reservations"):
+        await check_action(ctx, "cancel_reservation", {"token": "T", "state": "waiting"})
+
+
+@pytest.mark.asyncio
+async def test_a_place_allocated_to_a_reservation_is_left_alone(ctx):
+    ctx.client.places["p"] = PlaceModel(name="p", matches=[_match()], reservation="TOKEN1")
+    with pytest.raises(ActionRefused, match="reservation"):
+        await run_action(ctx, "delete_place", {"place": "p"}, actor="ann")
+    with pytest.raises(ActionRefused, match="reservation"):
+        await run_action(
+            ctx, "delete_place_match", {"place": "p", "pattern": "exp1/g1/*"}, actor="ann"
+        )
+    assert len(ctx.client.places["p"].matches) == 1
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_deleted_as_unused_while_no_exporter_is_connected(ctx):
+    # Just after a coordinator restart every place matches nothing.
+    ctx.client.resources = []
+    ctx.client.places["p"] = PlaceModel(name="p", matches=[_match()])
+    with pytest.raises(ActionUnavailable, match="no resources at all"):
+        await run_action(ctx, "delete_place", {"place": "p"}, actor="ann")
+    with pytest.raises(ActionUnavailable, match="no resources at all"):
+        await run_action(
+            ctx, "delete_place_match", {"place": "p", "pattern": "exp1/g1/*"}, actor="ann"
+        )
     assert "p" in ctx.client.places

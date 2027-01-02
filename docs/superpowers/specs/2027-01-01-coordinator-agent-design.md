@@ -194,3 +194,30 @@ finishing or failing and for every applied action.
 - A run may propose at most 20 fixes. The `agent_run_finished` event no longer repeats
   the error text (the Event Log is readable without signing in). Redaction covers nested
   parameters and credentials inside URLs.
+
+## Changes after the second review (head 08450f0)
+
+- **Proposals are stored as the change they make** (`prepare_action`, per-action
+  `canonical`): `release_place` keeps the hold's own `acquired_at`, not the model's copy;
+  `set_place_tags` keeps only the tags that would change, sorted. Padding a fix with
+  no-ops or dropping digits no longer gets past an ignored fix.
+- `release_place` takes the place lock itself and reads the hold, connection included,
+  after the wait.
+- **Time bound.** A check or apply may take `APPLY_TIMEOUT` (60 s). A check that does not
+  finish, or fails with a coordinator error, is "cannot be checked" (the proposal stays
+  pending). An apply that does not finish closes the proposal as failed, "may or may not
+  have been applied".
+- `delete_place` and `delete_place_match` leave a place allocated to a reservation alone,
+  and refuse as "cannot be checked" while the coordinator reports no resources at all.
+- A cancel during the first database calls of a run closes the run; stopping the worker in
+  the loop turn in which a run finishes no longer hangs.
+- A task's `last_run` is its newest run of its own and `active` says whether one is
+  waiting or running; the page uses `active` for "Run now".
+
+Not changed, on purpose:
+- Approve stays one click: the card shows the exact change and the reason, and the fix is
+  re-checked in code at that moment.
+- `release_orphaned_api_hold` treats any `*/web-dashboard` holder as this API, like the
+  existing startup reconcile. Two API instances on one coordinator are not supported by
+  the dashboard in general.
+- The proposals list shows the newest 200 per filter; the tab count is exact.

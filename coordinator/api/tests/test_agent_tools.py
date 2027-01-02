@@ -137,8 +137,11 @@ def test_credentials_inside_urls_and_nested_parameters_are_redacted():
             "extra": {"proxy": "exp1", "auth": {"password": "hunter2", "user": "admin"}},
             "urls": ["rfc2217://root:hunter2@exp1:4000", "plain"],
             "port": 4,
+            "community": "private-string",
+            "psk": "abc123",
         }
     )
+    assert cleaned["community"] == cleaned["psk"] == "<redacted>"
     assert "hunter2" not in json.dumps(cleaned)
     assert cleaned["host"] == "http://<redacted>@10.0.0.5/outlet"
     assert cleaned["extra"]["proxy"] == "exp1"

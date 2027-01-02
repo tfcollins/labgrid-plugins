@@ -105,7 +105,10 @@ export interface AgentTask {
   updated_at: number | null;
   actions: AgentTaskAction[];
   housekeeping: string[];
+  /** The task's newest run of its own (not the check after an approved fix). */
   last_run: AgentRun | null;
+  /** A run of this task is waiting or running; starting another is refused. */
+  active: boolean;
 }
 
 export type ProposalStatus =

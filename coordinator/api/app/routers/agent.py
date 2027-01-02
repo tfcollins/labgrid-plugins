@@ -51,7 +51,9 @@ def _run_dict(run: AgentRun) -> dict:
     return asdict(run)
 
 
-def _task_dict(task: TaskDef, state: AgentTaskState | None, last_run: AgentRun | None) -> dict:
+def _task_dict(
+    task: TaskDef, state: AgentTaskState | None, last_run: AgentRun | None, active: bool
+) -> dict:
     return {
         "id": task.id,
         "title": task.title,
@@ -75,13 +77,19 @@ def _task_dict(task: TaskDef, state: AgentTaskState | None, last_run: AgentRun |
         ],
         "housekeeping": list(task.housekeeping),
         "last_run": _run_dict(last_run) if last_run else None,
+        # Waiting or running; while true, "run" answers 409.
+        "active": active,
     }
 
 
 async def _describe_task(store: AgentStore, task: TaskDef) -> dict:
     state = await store.get_task(task.id)
-    runs, _ = await store.list_runs(task_id=task.id, limit=1)
-    return _task_dict(task, state, runs[0] if runs else None)
+    return _task_dict(
+        task,
+        state,
+        await store.last_task_run(task.id),
+        await store.has_active_run(task.id),
+    )
 
 
 @router.get("/status")

@@ -22,8 +22,7 @@ from .actions import (
     ActionError,
     ActionRefused,
     ActionUnavailable,
-    check_action,
-    parse_action,
+    prepare_action,
     run_action,
 )
 from .context import AgentContext
@@ -181,11 +180,10 @@ class AgentRunner:
             try:
                 await asyncio.shield(self._current_task)
             except asyncio.CancelledError:
-                if self._current_task.done():
-                    # Only the run was cancelled (by an admin); keep working.
-                    pass
-                else:
-                    # The worker itself is being stopped: take the run down with it.
+                # A run an admin cancels ends normally, so this is the worker
+                # being stopped, also when the run finished in the same turn of
+                # the loop. Swallowing it would leave stop() waiting for ever.
+                if self._worker is None or self._being_cancelled():
                     self._current_task.cancel()
                     await asyncio.gather(self._current_task, return_exceptions=True)
                     raise
@@ -195,6 +193,12 @@ class AgentRunner:
                 self._current_id = None
                 self._current_task = None
                 self._queue.task_done()
+
+    @staticmethod
+    def _being_cancelled() -> bool:
+        cancelling = getattr(asyncio.current_task(), "cancelling", None)
+        # Python 3.10 cannot tell; there, a cancellation always stops the worker.
+        return cancelling is None or cancelling() > 0
 
     async def wait_idle(self) -> None:
         """Until every queued run has finished (for tests and orderly shutdown)."""
@@ -233,9 +237,26 @@ class AgentRunner:
 
     async def execute(self, run_id: int) -> None:
         """Run one queued run from start to finish. Never raises except on cancellation."""
-        run = await self.store.get_run(run_id)
-        if run is None or not await self.store.start_run(run_id, model=self.llm.model):
-            return  # cancelled while it waited, or not ours to run
+        try:
+            run = await self.store.get_run(run_id)
+            if run is None or not await self.store.start_run(run_id, model=self.llm.model):
+                return  # cancelled while it waited, or not ours to run
+        except asyncio.CancelledError:
+            # Cancelled before the run had really begun: close it all the same.
+            by_admin = run_id in self._cancel_requested
+            self._cancel_requested.discard(run_id)
+            await asyncio.shield(
+                self.store.finish_run(
+                    run_id,
+                    status="cancelled",
+                    error_message="cancelled by an admin"
+                    if by_admin
+                    else "stopped: the API is shutting down",
+                )
+            )
+            if by_admin:
+                return
+            raise
         state = _RunState()
         status, summary, error = "failed", None, None
         try:
@@ -428,14 +449,13 @@ class AgentRunner:
         try:
             # What is stored, compared and later applied is the validated form,
             # so "gone" and " gone " are one fix and an ignored one stays ignored.
-            action, parsed = parse_action(name, raw)
-            raw = parsed.model_dump(mode="json")
-            title = await check_action(self.ctx, name, raw)
+            title, raw = await prepare_action(self.ctx, name, raw)
         except ActionError as e:
             return {"error": str(e)}
         except ActionRefused as e:
             return {"status": "refused", "reason": str(e)}
 
+        action = ACTIONS[name]
         open_one = await self.store.find_open_proposal(fingerprint(name, raw))
         if open_one is not None and open_one.status == "ignored":
             return {"status": "ignored by an admin", "proposal_id": open_one.id}

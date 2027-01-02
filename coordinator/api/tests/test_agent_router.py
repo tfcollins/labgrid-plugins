@@ -200,6 +200,27 @@ def test_tasks_are_listed_with_their_definition_and_switch(agent_client):
     assert other["clear_hold_limit_override"]["applies"] == "after approval"
 
 
+def test_a_task_shows_its_own_last_run_not_a_verification_run(agent_client):
+    async def seed():
+        own = await agent_client.store.create_run("cleanup", trigger="manual", triggered_by="a")
+        await agent_client.store.finish_run(own.id, status="succeeded", summary="mine")
+        check = await agent_client.store.create_run(
+            "cleanup", trigger="approval", triggered_by="a", proposal_id=None
+        )
+        return own, check
+
+    own, _check = agent_client.loop.run_until_complete(seed())
+    with agent_client.open() as c:
+        agent_client.login(c, "root", role="admin")
+        task = next(t for t in c.get("/api/agent/tasks").json() if t["id"] == "cleanup")
+        assert task["last_run"]["id"] == own.id
+        # A verification run in the queue does not count as the task running.
+        assert task["active"] is False
+        run = c.post("/api/agent/tasks/cleanup/run").json()
+        task = next(t for t in c.get("/api/agent/tasks").json() if t["id"] == "cleanup")
+        assert task["active"] is True and task["last_run"]["id"] == run["id"]
+
+
 def test_a_task_can_be_switched_on_and_rescheduled(agent_client):
     with agent_client.open() as c:
         agent_client.login(c, "root", role="admin")

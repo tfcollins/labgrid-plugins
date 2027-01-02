@@ -24,7 +24,9 @@ MAX_TOOL_OUTPUT = 12_000
 
 # user:password@ in a URL, as some power and serial resources carry it.
 _URL_CREDENTIALS = re.compile(r"(\b[a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@")
-_SECRET_KEY = re.compile(r"pass|token|secret|credential|api_?key|private", re.IGNORECASE)
+_SECRET_KEY = re.compile(
+    r"pass|token|secret|credential|private|community|psk|(^|[_-])key$|api_?key", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)

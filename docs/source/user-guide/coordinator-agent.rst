@@ -94,11 +94,14 @@ A fix is stored as an action and its arguments, and shown with the model's reaso
 
 If the lab cannot be checked at that moment (the API is reconnecting to the coordinator, or
 NetBox does not answer), Approve changes nothing and the fix stays waiting. An approval that
-is cut off by an API restart is marked *Failed* with a note to check the lab, because the
-dashboard cannot know whether the change went through.
+is cut off by an API restart, or that the coordinator does not answer within a minute, is
+marked *Failed* with a note to check the lab, because the dashboard cannot know whether the
+change went through.
 
 The same fix is never listed twice: while one is waiting or ignored, a later run that finds
-the same problem is told so and moves on. One run can propose at most 20 fixes.
+the same problem is told so and moves on. A fix is recognised by the change it would make,
+not by how the model words it: a tag fix by the tags that would actually change, a release
+by the hold itself. One run can propose at most 20 fixes.
 
 What the agent may change
 -------------------------
@@ -117,11 +120,16 @@ Applied automatically, by the Cleanup task only:
 Only after approval, in every task:
 
 - Take a place that no longer exists out of a board health schedule.
-- Delete a match that selects no resource, from a place that is not acquired.
+- Delete a match that selects no resource, from a place that is neither acquired nor
+  allocated to a reservation.
 - Set or remove tags on a place.
 - Cancel a reservation.
 - Release a place from its holder (only the hold that was seen when the fix was proposed).
-- Delete a place that is not acquired and whose matches select no resource.
+- Delete a place that is not acquired, not allocated to a reservation, and whose matches
+  select no resource.
+
+Nothing is deleted as "matching no resource" while the coordinator reports no resources at
+all. That is the state just after a coordinator restart, before the exporters are back.
 
 The first three automatic items also wait for approval when a task other than Cleanup
 proposes them. The model cannot do anything that is not on this list: power, consoles, boot,

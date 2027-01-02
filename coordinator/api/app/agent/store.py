@@ -422,6 +422,17 @@ class AgentStore:
             )
             return [_run(r) for r in await cur.fetchall()], total
 
+    async def last_task_run(self, task_id: str) -> AgentRun | None:
+        """The task's newest run of its own; the check after an approved fix is not one."""
+        async with self._connect() as conn:
+            cur = await conn.execute(
+                f"SELECT {_RUN_COLUMNS} FROM agent_runs WHERE task_id = ? "
+                "AND trigger != 'approval' ORDER BY id DESC LIMIT 1",
+                (task_id,),
+            )
+            row = await cur.fetchone()
+            return _run(row) if row else None
+
     async def has_active_run(self, task_id: str) -> bool:
         async with self._connect() as conn:
             cur = await conn.execute(
