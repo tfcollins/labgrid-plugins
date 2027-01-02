@@ -184,6 +184,12 @@ connection to the resource's serial/console stream. Console sessions are
 always recorded (see below); a Reconnect button re-establishes a dropped
 connection.
 
+The console belongs to the place hold it was opened under. You can open it
+only while you hold the place through the dashboard, and only for a serial
+port that place has acquired. It is closed when that hold ends: when you
+release the place, when an admin force-releases it, or when its :ref:`hold
+limit <place-hold-limits>` runs out. Acquire the place again to reconnect.
+
 Recordings & Playback
 ----------------------
 

@@ -13,6 +13,10 @@ class ConsoleSession:
         self.host = host
         self.port = port
         self.recorder = recorder
+        # The place hold this session was opened under, and why it was closed
+        # early (if it was). Set by the console route.
+        self.hold: tuple[int, float] | None = None
+        self.drop_reason: str | None = None
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._closed = asyncio.Event()

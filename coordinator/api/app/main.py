@@ -52,7 +52,7 @@ def make_on_session_dropped(rec_store):
                 await rec_store.finish(
                     rec_id,
                     byte_count=getattr(writer, "byte_count", 0),
-                    terminated_reason="grace_timeout",
+                    terminated_reason=getattr(session, "drop_reason", None) or "grace_timeout",
                 )
             except Exception as e:
                 logger.warning("finalize recording failed: %s", e)
